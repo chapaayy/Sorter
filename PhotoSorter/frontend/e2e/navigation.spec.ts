@@ -1665,7 +1665,11 @@ test('gallery selection registers ordinary files in the existing FO manifest',as
   await page.getByRole('button',{name:'+ Загрузить папку'}).click()
   const form=page.getByRole('dialog',{name:'Загрузить фотографии'})
   await expect(form.locator('input[webkitdirectory]')).toHaveCount(1)
-  await form.getByLabel('Выбрать фото и видео',{exact:true}).setInputFiles([
+  await expect(form.getByLabel('Выбрать фото и видео',{exact:true})).toHaveCount(1)
+  const picker=form.getByLabel('Выбрать только фотографии',{exact:true})
+  await expect(picker).toHaveAttribute('accept','image/*')
+  await expect(picker).toHaveAttribute('multiple','')
+  await picker.setInputFiles([
     {name:'IMG_001.jpg',mimeType:'image/jpeg',buffer:Buffer.from('photo one')},
     {name:'IMG_002.HEIC',mimeType:'image/heic',buffer:Buffer.from('photo two')}
   ])

@@ -81,6 +81,12 @@ function submit(){
     <p class="meta" style="margin:6px 0 0">Фото и видео в одной папке · до 2 ГиБ на файл</p>
   </label>
   <label class="upload-drop">
+    <input type="file" multiple accept="image/*" aria-label="Выбрать только фотографии" @change="choose($event,'files')"/>
+    <span style="font-size:27px;color:var(--muted)">▧</span><br/>
+    <strong>Выбрать только фотографии</strong>
+    <p class="meta" style="margin:6px 0 0">Из галереи телефона · без видео</p>
+  </label>
+  <label class="upload-drop">
     <input type="file" multiple accept="image/*,video/*,.heic,.heif,.mov" aria-label="Выбрать фото и видео" @change="choose($event,'files')"/>
     <span style="font-size:27px;color:var(--muted)">▧</span><br/>
     <strong>Выбрать фото и видео</strong>
