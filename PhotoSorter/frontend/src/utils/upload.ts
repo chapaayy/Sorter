@@ -151,19 +151,25 @@ export async function resumePendingUpload(uploadId:string,t:UploadTarget,e:Uploa
   }
   return resume(uploadId,t,e,signal,progress,onState,false)
 }
-export function directoryEntries(files:ArrayLike<File>,includeUnknown=false):{folder:string;entries:UploadEntry[];unknown:number}{
+export function directoryEntries(files:ArrayLike<File>,includeUnknown=false,mode:'directory'|'files'='directory'):{folder:string;entries:UploadEntry[];unknown:number}{
   const candidates=Array.from(files).filter(f=>!OS_METADATA.has(f.name.toLowerCase())&&!f.name.startsWith('._'))
   const unknown=candidates.filter(f=>!foMediaCandidate(f)).length
-  const entries=candidates.filter(f=>includeUnknown||foMediaCandidate(f)).map(f=>({file:f,relative:f.webkitRelativePath||f.name}))
-  if(!candidates.length)throw new Error('В папке не найдено фото или видео')
-  const path=candidates[0]!.webkitRelativePath
-  if(!path.includes('/'))throw new Error('Выберите одну целую папку ФО')
-  const roots=new Set(entries.map(e=>e.relative.split('/')[0]))
-  if(roots.size>1||entries.some(e=>!e.relative.includes('/')))throw new Error('Выберите одну целую папку ФО')
+  const entries=candidates.filter(f=>includeUnknown||foMediaCandidate(f)).map(f=>({file:f,relative:mode==='files'?f.name:(f.webkitRelativePath||f.name)}))
+  if(!candidates.length)throw new Error(mode==='files'?'Не найдено фото или видео':'В папке не найдено фото или видео')
+  let folder='Фотоотчёт'
+  if(mode==='directory'){
+    const path=candidates[0]!.webkitRelativePath
+    if(!path.includes('/'))throw new Error('Выберите одну целую папку ФО')
+    const roots=new Set(entries.map(e=>e.relative.split('/')[0]))
+    if(roots.size>1||entries.some(e=>!e.relative.includes('/')))throw new Error('Выберите одну целую папку ФО')
+    folder=path.split('/')[0]||'Фотоотчёт'
+  }else if(new Set(entries.map(e=>e.relative)).size!==entries.length){
+    throw new Error('Выбраны файлы с одинаковыми именами. Выберите файлы с уникальными именами.')
+  }
   for(const {file,relative} of entries){
     if(!file.size)throw new Error('Пустой файл: '+relative)
     if(file.size>MAX_FO_UPLOAD_BYTES)throw new Error('Файл больше 2 ГиБ: '+relative)
     if([...file.name].length>200)throw new Error('Имя файла длиннее 200 символов: '+relative)
   }
-  return {folder:path.split('/')[0]||'Фотоотчёт',entries,unknown}
+  return {folder,entries,unknown}
 }

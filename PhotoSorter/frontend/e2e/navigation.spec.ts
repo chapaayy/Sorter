@@ -1660,6 +1660,26 @@ test('administration lives outside Settings and is unavailable to viewers',async
   await expect(page.getByRole('link',{name:'Администрирование'})).toHaveCount(0)
 })
 
+test('gallery selection registers ordinary files in the existing FO manifest',async({page})=>{
+  await page.goto('/fo')
+  await page.getByRole('button',{name:'+ Загрузить папку'}).click()
+  const form=page.getByRole('dialog',{name:'Загрузить фотографии'})
+  await expect(form.locator('input[webkitdirectory]')).toHaveCount(1)
+  await form.getByLabel('Выбрать фото и видео',{exact:true}).setInputFiles([
+    {name:'IMG_001.jpg',mimeType:'image/jpeg',buffer:Buffer.from('photo one')},
+    {name:'IMG_002.HEIC',mimeType:'image/heic',buffer:Buffer.from('photo two')}
+  ])
+  await expect(form.getByLabel('Название фотоотчёта')).toHaveValue('Фотоотчёт')
+  await page.route('**/api/batches',route=>respond(route,{batch_id:bid,display_name:'Фотоотчёт'}))
+  await page.route('**/api/batches/'+bid+'/upload-manifest',route=>respond(route,{state:'legacy',files:[]}))
+  const submitted=page.waitForRequest(r=>r.method()==='PUT'&&r.url().includes('/upload-manifest'))
+  await uploadFo(form)
+  const body=(await submitted).postDataJSON()
+  expect(body.files.map((f:{filename:string;relative_path:string})=>[f.filename,f.relative_path])).toEqual([
+    ['IMG_001.jpg','IMG_001.jpg'],['IMG_002.HEIC','IMG_002.HEIC']
+  ])
+})
+
 test('mixed import defaults to JPG and MP4 and accepts an output profile',async({page})=>{
   await page.goto('/fo')
   await page.getByRole('button',{name:/Загрузить папку/}).click()

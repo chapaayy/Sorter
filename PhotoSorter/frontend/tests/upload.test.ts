@@ -39,6 +39,22 @@ describe('folder input',()=>{
   })
 })
 
+describe('individual FO files',()=>{
+  it('accepts gallery files including HEIC and MOV, without changing folder validation',()=>{
+    const names=['IMG_001.JPG','IMG_002.HEIC','IMG_003.MOV']
+    const files=names.map(name=>new File(['123'],name))
+    const selection=directoryEntries(files,false,'files')
+    expect(selection.folder).toBe('Фотоотчёт')
+    expect(selection.entries.map(e=>e.relative)).toEqual(names)
+    expect(selection.entries.map(e=>e.file)).toEqual(files)
+    expect(()=>directoryEntries(files)).toThrow('Выберите одну целую папку ФО')
+  })
+  it('keeps existing file limits and rejects duplicate manifest paths before upload',()=>{
+    expect(()=>directoryEntries([new File([],'empty.jpg')],false,'files')).toThrow('Пустой файл')
+    expect(()=>directoryEntries([new File(['1'],'same.jpg'),new File(['2'],'same.jpg')],false,'files')).toThrow('одинаковыми именами')
+  })
+})
+
 describe('resumable upload transport',()=>{
   it('uses PATCH chunks of 16 MiB, never direct PUT, for a new photo',async()=>{
     const chunkSizes:number[]=[]

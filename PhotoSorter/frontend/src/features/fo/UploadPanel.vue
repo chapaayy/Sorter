@@ -17,6 +17,7 @@ const upload=useUploadCenterStore()
 const props=defineProps<{target?:{id:string;name:string}}>()
 const entries=ref<UploadEntry[]>([]),name=ref(''),error=ref('')
 const source=ref<File[]>([]),unknown=ref(0),includeUnknown=ref(false)
+const selectionMode=ref<'directory'|'files'>('directory')
 const autoProcess=ref(false),autoThreshold=ref(.50)
 const regionRows=ref<Region[]>([]),selectedRegions=ref<string[]>([]),regionsLoading=ref(true)
 const reportDate=ref(''),useProcessingDate=ref(false)
@@ -37,8 +38,9 @@ onMounted(async()=>{
     autoThreshold.value=defaults.grouping_threshold
   }catch{/* Safe defaults */}
 })
-function choose(e:Event){
+function choose(e:Event,mode:'directory'|'files'='directory'){
   const input=e.target as HTMLInputElement
+  selectionMode.value=mode
   source.value=Array.from(input.files||[])
   input.value=''
   unknown.value=0
@@ -49,7 +51,7 @@ function choose(e:Event){
 function applySelection(){
   if(!source.value.length){entries.value=[];return}
   try{
-    const batch=directoryEntries(source.value,includeUnknown.value)
+    const batch=directoryEntries(source.value,includeUnknown.value,selectionMode.value)
     unknown.value=batch.unknown
     entries.value=batch.entries
     if(!name.value)name.value=Array.from(batch.folder.trim()||'Фотоотчёт').slice(0,120).join('')
@@ -71,12 +73,18 @@ function submit(){
 </script>
 <template>
 <form class="panel stack" aria-label="Загрузка фотографий" @submit.prevent="submit">
-  <p v-if="target" class="meta">Выберите исходную папку для ФО «{{target.name}}». Уже сохранённые файлы не будут отправлены повторно.</p>
+  <p v-if="target" class="meta">Выберите исходную папку или тот же набор файлов для ФО «{{target.name}}». Уже сохранённые файлы не будут отправлены повторно.</p>
   <label class="upload-drop">
     <input type="file" multiple webkitdirectory directory @change="choose"/>
     <span style="font-size:27px;color:var(--muted)">▤</span><br/>
     <strong>Выбрать папку с фото и видео</strong>
     <p class="meta" style="margin:6px 0 0">Фото и видео в одной папке · до 2 ГиБ на файл</p>
+  </label>
+  <label class="upload-drop">
+    <input type="file" multiple accept="image/*,video/*,.heic,.heif,.mov" aria-label="Выбрать фото и видео" @change="choose($event,'files')"/>
+    <span style="font-size:27px;color:var(--muted)">▧</span><br/>
+    <strong>Выбрать фото и видео</strong>
+    <p class="meta" style="margin:6px 0 0">Из галереи телефона или файлов · до 2 ГиБ на файл</p>
   </label>
   <label v-if="unknown" class="row wrap">
     <input v-model="includeUnknown" type="checkbox" />
