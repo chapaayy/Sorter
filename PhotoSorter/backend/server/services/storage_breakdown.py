@@ -23,14 +23,17 @@ BUCKETS=(
     "references_zip","reference_uploads","reference_other",
     "thumbnails","reference_cache","other_cache",
     "runs","logs","incoming","models","other",
+    "tools_originals","tools_converted","tools_temp","tools_archives",
 )
 BATCH_METRICS=("originals","normalized","results_files","results_zip","results_temporary")
 ROOT_ORDER=("uploads","outputs","reference_staging","references",
-            "reference_exports","cache","runs","incoming")
+            "reference_exports","cache","runs","incoming","tools")
 
 def _kind(parts: tuple[str,...]) -> str:
     if not parts:return "other"
     section=parts[0]
+    if section=="tools":
+        return {"originals":"tools_originals","converted":"tools_converted","archives":"tools_archives"}.get(parts[3] if len(parts)>3 else "", "tools_temp")
     if section=="uploads":
         return "normalized" if len(parts)>2 and parts[2]==".normalized" else "originals"
     if section=="outputs":

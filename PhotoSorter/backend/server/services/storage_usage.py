@@ -36,7 +36,7 @@ def usage():
     for key,root in (("photos",DATA_DIR/"uploads"),("results",DATA_DIR/"outputs"),
                       ("references",DATA_DIR/"references"),("thumbnails",DATA_DIR/"cache"/"thumbnails"),
                       ("reference_cache",DATA_DIR/"cache"/"megaloc"),("models",MODELS_DIR),
-                      ("runs",DATA_DIR/"runs"),("incoming",DATA_DIR/"incoming")):
+                      ("runs",DATA_DIR/"runs"),("incoming",DATA_DIR/"incoming"),("tools",DATA_DIR/"tools")):
         groups[key]=_size(root,seen)
     groups["other"]= _size(DATA_DIR,seen)
     db_size=None

@@ -43,6 +43,8 @@ def _purpose(category: str, parts: tuple[str, ...]) -> str:
             or name.startswith((".thumb-", ".archive-", ".references-"))
             or any(p.startswith("media-frames-") for p in parts)):
         return "temporary"
+    if category.startswith("tools_"):
+        return "temporary"
     if category in ("incoming", "reference_uploads", "results_temporary"):
         return "temporary"
     if category in ("reference_cache", "other_cache"):
@@ -62,6 +64,8 @@ def _owner(parts: tuple[str, ...], names: dict, jobs: dict):
     if len(parts) < 2:
         return ("system", None, None)
     section, identity = parts[0], parts[1]
+    if section == "tools" and len(parts)>2:
+        return ("tool_job", parts[2], names.get("tool:"+parts[2]))
     if section == "uploads":
         return ("batch", identity, names.get(identity))
     if section in ("runs", "outputs"):
@@ -202,6 +206,9 @@ def scan():
     try:
         try:
             names, jobs = _metadata()
+            from ..database import connect
+            with connect() as db:
+                names.update({"tool:"+str(r["id"]):r["username"] for r in db.execute("SELECT j.id,u.username FROM tool_jobs j LEFT JOIN users u ON u.id=j.owner_id WHERE j.state<>'deleted'")})
             metadata_available = True
         except Exception:
             names, jobs = {}, {}
@@ -243,6 +250,10 @@ def files(*, snapshot_id: str, offset: int = 0, limit: int = 100,
 
 
 _CATEGORY_LABELS = {
+    "tools_originals": "Оригиналы инструментов",
+    "tools_converted": "Перекодированные файлы инструментов",
+    "tools_temp": "Временные данные инструментов",
+    "tools_archives": "ZIP инструментов",
     "originals": "Оригиналы ФО",
     "normalized": "Перекодированные ФО",
     "results_files": "Результаты",
