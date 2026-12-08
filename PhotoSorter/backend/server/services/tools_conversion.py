@@ -553,6 +553,8 @@ def download(job_id,user,file_id=None):
                 def close(self):
                     try:
                         if target.is_file():os.utime(target,None)
+                    except OSError:
+                        pass
                     finally:
                         archive_pin.close()
                         pin.close()
@@ -571,8 +573,6 @@ def maintenance():
         db.execute('SELECT pg_advisory_xact_lock(%s)',(work_queue.LOCK,))
         db.execute("""UPDATE tool_jobs SET state='deleting',expire_only=(state IN ('completed','completed_with_errors')),updated_at=now()
             WHERE (state IN ('completed','completed_with_errors') AND expires_at<=now())
-               OR (state='uploading' AND updated_at<now()-interval '24 hours' AND EXISTS
-                   (SELECT 1 FROM tool_files f WHERE f.job_id=tool_jobs.id AND NOT f.finalized))
                OR (owner_id IS NULL AND state NOT IN ('deleting','deleted','expired','delete_failed'))""")
         db.execute("""UPDATE work_queue SET state='stopped',finished_at=now() WHERE state='queued'
             AND tool_job_id IN (SELECT id FROM tool_jobs WHERE state='deleting')""")
@@ -580,24 +580,42 @@ def maintenance():
             AND NOT EXISTS(SELECT 1 FROM tool_files f WHERE f.job_id=j.id AND NOT f.finalized) ORDER BY created_at LIMIT 20""").fetchall()
         for row in waiting:
             enqueue(db,row['id'])
-        candidates=db.execute("SELECT id,state FROM tool_jobs WHERE state IN ('deleting','completed','completed_with_errors')").fetchall()
+        candidates=db.execute("""SELECT id,state FROM tool_jobs WHERE state IN ('deleting','completed','completed_with_errors')
+            OR (state='uploading' AND updated_at<now()-interval '24 hours' AND EXISTS
+                (SELECT 1 FROM tool_files f WHERE f.job_id=tool_jobs.id AND NOT f.finalized))""").fetchall()
     for row in candidates:
         ident=row['id']
         fd=None
         try:
             root=directory(ident)
-            if row['state']!='deleting':
-                if root.is_dir():
-                    archive_cache.sweep_folder(root/'archives',reference=True)
-                continue
+            if row['state'] in TERMINAL and root.is_dir():
+                archive_cache.sweep_folder(root/'archives',reference=True)
             if root.exists():
                 fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
                 try:
                     fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 except BlockingIOError:
                     continue
+            if row['state']=='uploading':
+                # Expire only with the exclusive lease, never while a chunk is in flight.
+                with connect() as db:
+                    db.execute("""UPDATE tool_jobs SET state='deleting',expire_only=false,updated_at=now()
+                        WHERE id=%s AND state='uploading' AND updated_at<now()-interval '24 hours'
+                        AND EXISTS (SELECT 1 FROM tool_files f WHERE f.job_id=tool_jobs.id AND NOT f.finalized)""",(ident,))
             with connect() as db:
                 job=get_job(db,ident,lock=True)
+                if job['state'] in TERMINAL:
+                    # Recover a committed output whose original survived an interrupted unlink.
+                    if root.is_dir():
+                        for file in files(db,ident):
+                            if file['output_size'] is None:
+                                continue
+                            source=source_path(root,file)
+                            output=output_path(root,file)
+                            if source.is_file() and output.is_file() and output.stat().st_size==file['output_size']:
+                                source.unlink()
+                                sync_dir(source.parent)
+                    continue
                 if job['state']!='deleting' or db.execute("SELECT 1 FROM work_queue WHERE tool_job_id=%s AND state='running'",(ident,)).fetchone():
                     continue
                 if root.exists():
@@ -607,7 +625,7 @@ def maintenance():
                 else:
                     db.execute('DELETE FROM work_queue WHERE tool_job_id=%s',(ident,))
                     db.execute('DELETE FROM tool_files WHERE job_id=%s',(ident,))
-                    db.execute("UPDATE tool_jobs SET state='deleted',profile='{}',error=NULL,updated_at=now() WHERE id=%s",(ident,))
+                    db.execute("UPDATE tool_jobs SET state='deleted',profile='{}',error=NULL,finished_at=NULL,expires_at=NULL,updated_at=now() WHERE id=%s",(ident,))
         except Exception:
             with connect() as db:
                 db.execute("UPDATE tool_jobs SET state='delete_failed',error='Не удалось удалить файлы' WHERE id=%s AND state='deleting'",(ident,))
