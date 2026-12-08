@@ -33,6 +33,8 @@ def _kind(parts: tuple[str,...]) -> str:
     if not parts:return "other"
     section=parts[0]
     if section=="tools":
+        if len(parts)>3 and parts[3]=="archives" and not parts[-1].endswith(".zip"):
+            return "tools_temp"
         return {"originals":"tools_originals","converted":"tools_converted","archives":"tools_archives"}.get(parts[3] if len(parts)>3 else "", "tools_temp")
     if section=="uploads":
         return "normalized" if len(parts)>2 and parts[2]==".normalized" else "originals"

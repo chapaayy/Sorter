@@ -113,6 +113,8 @@ def convert_photo(source: Path, out: Path, profile: PhotoProfile, *, stop=None):
     created = False
     try:
         with Image.open(source) as original:
+            if original.format not in ('JPEG','MPO','PNG','WEBP','BMP','TIFF','GIF','HEIF','AVIF','ICO','JPEG2000','PPM','TGA','PCX'):
+                raise ValueError('Неподдерживаемый формат изображения')
             if original.width * original.height > PIXEL_LIMIT:
                 raise ValueError('Слишком большое разрешение изображения')
             image = ImageOps.exif_transpose(original)
@@ -170,10 +172,10 @@ def _container_matches(source, meta, target):
     return 'avi' in names
 
 
-def convert_video(source: Path, out: Path, profile: VideoProfile, *, cpus=2, stop=None, progress=None):
+def convert_video(source: Path, out: Path, profile: VideoProfile, *, cpus=2, stop=None, progress=None, meta=None, max_bytes=None):
     _check_output(source, out)
     _stop(stop)
-    meta = probe(source)
+    meta = meta or probe(source)
     video, audio = VIDEO_TARGETS[profile.target]
     codec, acodec = profile.codec or video[0], profile.audio or audio[0]
     copy_video = (meta.codec == codec and meta.pixel_format in ('yuv420p', 'yuvj420p')
@@ -212,12 +214,19 @@ def convert_video(source: Path, out: Path, profile: VideoProfile, *, cpus=2, sto
         args += ['-movflags', '+faststart']
     if progress:
         args[1:1] = ['-progress', 'pipe:1', '-nostats', '-stats_period', '0.5']
+    if max_bytes is not None:
+        if max_bytes<=0:raise ValueError('Недостаточно места для результата')
+        args += ['-fs',str(int(max_bytes))]
     with out.open('xb'):
         pass
     try:
         _run([*args, '-f', MUXERS[profile.target], str(out)], timeout=3600, stop=stop, progress=progress)
         _stop(stop)
         result = probe(out)
+        if max_bytes is not None and out.stat().st_size>=max_bytes-min(8*1024**2,max_bytes//10):
+            raise ValueError('Достигнут лимит размера результата')
+        if meta.duration and (not result.duration or abs(result.duration-meta.duration)>max(1.0,meta.duration*.02)):
+            raise ValueError('Длительность результата не соответствует оригиналу')
         if (not _container_matches(out, result, profile.target) or result.codec != codec
                 or result.audio != (acodec if meta.audio else None)):
             raise ValueError('Результат не соответствует выбранному формату')

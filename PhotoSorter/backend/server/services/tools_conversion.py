@@ -22,7 +22,9 @@ from app.config import DATA_DIR
 from ..database import connect
 from ..db.repositories import work_queue
 from ..media.tool_conversion import PhotoProfile, VideoProfile, convert_photo, convert_video
-from ..media.formats import probe
+from ..media.formats import probe,register_heif
+from ..media.estimate import Estimate,Work
+from PIL import Image
 from ..security.access_policy import is_owner
 from ..storage.paths import owned_directory, owned_file
 from . import archive_cache, disk_guard
@@ -350,6 +352,38 @@ def run(item, *, stopping, cpus):
             photo,video=profile_objects(job['profile'])
             subdir(root,'converted')
             subdir(root,'temp')
+            plan=[]
+            metadata=[]
+            for row in rows:
+                if stop():raise InterruptedError()
+                meta=None
+                if row['output_size'] is not None:
+                    plan.append(Work('completed',1,.001))
+                elif row['kind']=='video':
+                    try:meta=probe(source_path(root,row))
+                    except (OSError,ValueError,RuntimeError,TimeoutError):pass
+                    except Exception:pass
+                    if meta and meta.duration:
+                        units=max(.01,meta.duration*max(.08,meta.pixels/2073600)*max(.25,meta.fps/30))
+                        plan.append(Work('video:'+video.target,units,max(.5,units*2)))
+                    else:
+                        units=max(1,row['size']/1024**2)
+                        plan.append(Work('unknown-video',units,units+1))
+                else:
+                    units=max(1,row['size']/1024**2)
+                    plan.append(Work('photo:'+photo.target,units,.16*units+.15))
+                metadata.append(meta)
+            estimate=Estimate(plan)
+
+            def save_progress(index,fraction,filename):
+                percent,eta=estimate.snapshot(index,fraction)
+                # Don't advertise an overall ETA based on unmeasured workload types.
+                if any(w.kind not in estimate.rates for w in plan[index:] if w.kind!='completed'):
+                    eta=None
+                with connect() as db:
+                    db.execute("UPDATE work_queue SET media_current_file=%s,media_progress_percent=%s,media_eta_seconds=%s WHERE seq=%s",
+                               (filename,percent,eta,seq))
+
             for index,row in enumerate(rows):
                 if stop():
                     raise InterruptedError()
@@ -371,8 +405,9 @@ def run(item, *, stopping, cpus):
                     if not source.is_file():
                         raise ValueError('Не найден исходный файл')
                     output.unlink()
-                with connect() as db:
-                    db.execute('UPDATE work_queue SET media_current_file=%s,media_progress_percent=%s WHERE seq=%s',(row['filename'],100*index/len(rows),seq))
+                save_progress(index,0,row['filename'])
+                started=time.monotonic()
+                source_format=None
                 failure=None
                 action=None
                 size=None
@@ -381,7 +416,8 @@ def run(item, *, stopping, cpus):
                         raise ValueError('Исходный файл повреждён')
                     disk_guard.check_admission(max(MARGIN,row['size'])+reserved_other,include_tools=False)
                     if row['kind']=='video':
-                        meta=probe(source)
+                        meta=metadata[index] or probe(source)
+                        source_format=meta.container+' / '+meta.codec
                         last=0.0
                         def progress(seconds):
                             nonlocal last
@@ -389,10 +425,17 @@ def run(item, *, stopping, cpus):
                             if meta.duration and now-last>=.7:
                                 last=now
                                 fraction=min(.99,max(0,seconds/meta.duration))
-                                with connect() as db:
-                                    db.execute('UPDATE work_queue SET media_progress_percent=%s WHERE seq=%s',(100*(index+fraction)/len(rows),seq))
-                        action=convert_video(source,partial,video,cpus=cpus,stop=stop,progress=progress)
+                                if fraction and now-started>=1:
+                                    estimate.observe(index,fraction,now-started)
+                                save_progress(index,fraction,row['filename'])
+                        total,free=disk_guard.stat(root)
+                        max_bytes=free-disk_guard.reserve(total)-MARGIN-reserved_other
+                        if max_bytes<=0:raise HTTPException(507,'Недостаточно места для видео')
+                        action=convert_video(source,partial,video,cpus=cpus,stop=stop,progress=progress,meta=meta,max_bytes=max_bytes)
                     else:
+                        register_heif()
+                        with Image.open(source) as image:
+                            source_format=image.format
                         action=convert_photo(source,partial,photo,stop=stop)
                     if stop():
                         raise InterruptedError()
@@ -411,11 +454,13 @@ def run(item, *, stopping, cpus):
                     failure=exc.detail if isinstance(exc,HTTPException) else 'Не удалось прочитать или перекодировать файл'
                 finally:
                     partial.unlink(missing_ok=True)
+                if not failure:estimate.observe(index,1,time.monotonic()-started)
+                percent,_=estimate.snapshot(index+1,0)
                 with connect() as db:
-                    db.execute('UPDATE tool_files SET output_size=%s,action=%s,error=%s WHERE id=%s',(size,action if size is not None else None,failure,row['id']))
+                    db.execute('UPDATE tool_files SET output_size=%s,action=%s,error=%s,source_format=coalesce(%s,source_format) WHERE id=%s',(size,action if size is not None else None,failure,source_format,row['id']))
                     db.execute("""UPDATE work_queue SET media_completed_count=(SELECT count(*) FROM tool_files WHERE job_id=%s AND (output_size IS NOT NULL OR error IS NOT NULL)),
                         media_failed_count=(SELECT count(*) FROM tool_files WHERE job_id=%s AND error IS NOT NULL),
-                        media_progress_percent=%s WHERE seq=%s""",(ident,ident,100*(index+1)/len(rows),seq))
+                        media_progress_percent=%s,media_eta_seconds=NULL WHERE seq=%s""",(ident,ident,percent,seq))
                 if size is not None:
                     source.unlink(missing_ok=True)
                     sync_dir(source.parent)
@@ -443,7 +488,8 @@ def run(item, *, stopping, cpus):
                     expires_at=now()+(SELECT retention_hours FROM tool_settings WHERE id=1)*interval '1 hour' WHERE id=%s""",(status,fatal,ident))
             db.execute("""UPDATE work_queue SET state=%s,finished_at=now(),media_current_file=NULL,media_eta_seconds=NULL,
                 media_progress_percent=CASE WHEN %s IN ('completed','completed_with_errors') THEN 100 ELSE media_progress_percent END,
-                media_failed_count=(SELECT count(*) FROM tool_files WHERE job_id=%s AND error IS NOT NULL) WHERE seq=%s""",(status,status,ident,seq))
+                media_failed_count=(SELECT count(*) FROM tool_files WHERE job_id=%s AND error IS NOT NULL),
+                media_completed_count=(SELECT count(*) FROM tool_files WHERE job_id=%s AND (output_size IS NOT NULL OR error IS NOT NULL)) WHERE seq=%s""",(status,status,ident,ident,seq))
 
 
 def readable(job):
