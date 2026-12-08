@@ -2,6 +2,8 @@ import {defineStore} from 'pinia'
 import {computed,ref,shallowRef} from 'vue'
 import {createFoTransfer,transferRecovery} from '../utils/foTransfer'
 import {transferReferences} from '../utils/referenceTransfer'
+import {createToolTransfer} from '../utils/toolTransfer'
+import {toolsApi} from '../api/tools'
 import {errorText} from '../utils/format'
 import {useNoticeStore} from './notice'
 import {useUploadSettingsStore} from './uploadSettings'
@@ -40,7 +42,7 @@ export const useUploadCenterStore=defineStore('upload-center',()=>{
   }
   function complete(completion:UploadCompletion){lastCompleted.value=completion}
   function enqueue(source:UploadSource){
-    const target=source.kind==='recovery'?source.source.batchId:source.kind==='fo'?source.resumeBatchId:undefined
+    const target=source.kind==='recovery'?source.source.batchId:source.kind==='fo'?source.resumeBatchId:source.kind==='tools'?source.jobId:undefined
     if(target&&isBatchScheduled(target)){
       showQueue()
       return
@@ -52,6 +54,10 @@ export const useUploadCenterStore=defineStore('upload-center',()=>{
       const totalBytes=source.entries.reduce((sum,e)=>sum+e.file.size,0)
       row={...base,kind:'fo',name:source.name,totalBytes,totalFiles:source.entries.length,batchId:target}
       runners.set(id,createFoTransfer(source))
+    }else if(source.kind==='tools'){
+      row={...base,kind:'tools',name:source.name,totalBytes:source.entries.reduce((n,e)=>n+e.file.size,0),
+        totalFiles:source.entries.length,batchId:source.jobId,recovery:source.resume}
+      runners.set(id,createToolTransfer(source))
     }else if(source.kind==='references'){
       row={...base,kind:'references',name:source.name,totalBytes:source.review.totalBytes,totalFiles:source.review.newFiles.length}
       runners.set(id,context=>transferReferences(source.review,source.success,context))
@@ -96,7 +102,7 @@ export const useUploadCenterStore=defineStore('upload-center',()=>{
     }finally{
       if(attempt===active){
         attempt=null
-        if(active.cancelled)discard(row.id)
+        if(active.cancelled&&row.kind!=='tools')discard(row.id)
         void runNext()
       }
     }
@@ -109,13 +115,17 @@ export const useUploadCenterStore=defineStore('upload-center',()=>{
   }
   function continueUpload(id:number){
     const row=current.value
-    if(!row||row.id!==id||!['paused','failed'].includes(row.status))return
+    if(!row||row.id!==id||row.cancelRequested||!['paused','failed'].includes(row.status))return
     row.status='waiting'
     void runNext()
   }
   function cancel(id:number){
     const row=rows.value.find(row=>row.id===id)
     if(!row)return
+    if(row.kind==='tools'){
+      if(row.status==='cancelling')return
+      return cancelTool(row)
+    }
     if(attempt?.id===id){
       attempt.cancelled=true
       row.status='cancelling'
@@ -124,6 +134,17 @@ export const useUploadCenterStore=defineStore('upload-center',()=>{
       discard(id)
       void runNext()
     }
+  }
+  async function cancelTool(row:UploadRow){
+    row.cancelRequested=true;row.status='cancelling';row.error=''
+    if(attempt?.id===row.id){attempt.cancelled=true;attempt.controller.abort()}
+    try{
+      if(row.batchId)await toolsApi.remove(row.batchId)
+      discard(row.id)
+      notice.add('Запрошена полная отмена задания. Статус очистки доступен в Инструментах.','info',
+        row.batchId?{to:'/tools/conversion/'+row.batchId,label:'Открыть'}:undefined)
+    }catch(e){row.status='failed';row.error=errorText(e);throw e}
+    finally{void runNext()}
   }
   function reset(){
     const active=attempt

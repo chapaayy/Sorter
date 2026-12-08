@@ -9,14 +9,14 @@ import UploadDialog from './UploadDialog.vue'
 const upload=useUploadCenterStore()
 const confirmCancel=ref<number|null>(null)
 function confirm(id:number){
-  upload.cancel(id)
+  void Promise.resolve(upload.cancel(id)).catch(()=>{})
   confirmCancel.value=null
 }
 </script>
 
 <template>
   <UploadDialog title="Очередь загрузок" heading-id="upload-queue-heading" @close="upload.closeQueue()">
-    <p class="meta upload-queue-intro">Передача файлов на сайт. Обработка MegaLoc идёт в отдельной очереди.</p>
+    <p class="meta upload-queue-intro">Передача файлов на сайт. Тяжёлые задачи выполняются в общей очереди обработки.</p>
     <p v-if="!upload.rows.length" role="status">Нет активных и ожидающих загрузок.</p>
     <ol v-else class="upload-queue-list stack-sm" aria-label="Загрузки на сайт">
       <li v-for="row in upload.rows" :key="row.id" class="upload-queue-row stack-sm"
@@ -42,7 +42,7 @@ function confirm(id:number){
           <div v-if="row.error" class="alert error" role="alert">{{row.error}}</div>
         </template>
         <div v-if="confirmCancel===row.id" class="stack-sm">
-          <p class="meta">Передача остановится. Уже переданные файлы не удалятся, их можно будет докачать позже.</p>
+          <p class="meta">{{row.kind==='tools'?'Все загруженные и перекодированные файлы будут удалены. Восстановить их будет невозможно.':'Передача остановится. Уже переданные файлы не удалятся, их можно будет докачать позже.'}}</p>
           <div class="row wrap">
             <UiButton small kind="danger" @click="confirm(row.id)">Да, отменить</UiButton>
             <UiButton small @click="confirmCancel=null">Оставить</UiButton>
@@ -50,11 +50,11 @@ function confirm(id:number){
         </div>
         <div v-else class="row wrap">
           <UiButton v-if="row.status==='running'" small @click="upload.pause(row.id)">Приостановить</UiButton>
-          <UiButton v-if="row.status==='paused'||row.status==='failed'" small kind="primary" @click="upload.continueUpload(row.id)">
+          <UiButton v-if="!row.cancelRequested&&(row.status==='paused'||row.status==='failed')" small kind="primary" @click="upload.continueUpload(row.id)">
             {{row.status==='failed'?'Повторить':'Продолжить'}}
           </UiButton>
-          <UiButton v-if="row.status==='waiting'" small @click="upload.cancel(row.id)">Убрать из очереди</UiButton>
-          <UiButton v-else-if="row.status!=='cancelling'" small @click="confirmCancel=row.id">Отменить загрузку</UiButton>
+          <UiButton v-if="row.status==='waiting'&&row.kind!=='tools'" small @click="upload.cancel(row.id)">Убрать из очереди</UiButton>
+          <UiButton v-else-if="row.status!=='cancelling'" small @click="confirmCancel=row.id">{{row.cancelRequested?'Повторить отмену':row.kind==='tools'?'Отменить задание':'Отменить загрузку'}}</UiButton>
         </div>
       </li>
     </ol>

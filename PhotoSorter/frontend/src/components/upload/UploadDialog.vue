@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {onMounted,ref} from 'vue'
-defineProps<{title:string;headingId:string}>()
+withDefaults(defineProps<{title:string;headingId:string;closeLabel?:string}>(),{closeLabel:'Закрыть'})
 const emit=defineEmits<{(e:'close'):void}>()
 const closeButton=ref<HTMLButtonElement|null>(null)
 onMounted(()=>closeButton.value?.focus())
@@ -17,7 +17,7 @@ onMounted(()=>closeButton.value?.focus())
         </div>
         <slot/>
         <div class="row upload-modal-footer">
-          <button type="button" class="btn" @click="emit('close')">Закрыть</button>
+          <button type="button" class="btn" @click="emit('close')">{{closeLabel}}</button>
         </div>
       </section>
     </div>
