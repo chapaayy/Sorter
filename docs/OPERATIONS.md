@@ -23,3 +23,7 @@ The **Control** tab in the storage center shows the independently measured tree,
 Acceptance: the disposable real MegaLoc workload now compares GNU `du -x -B1` and independently counted application-file/directory blocks after each settled lifecycle phase. It also introduces and then removes a deliberate unclassified test file, checking that the registry identifies it and never deletes it. The fresh Ubuntu VM verifies installed diagnostic samplers and persisted history across deployment, reboot and API update. A root-filesystem live sample is allowed to be explicitly partial; exactness is required for settled application-tree tests, not fabricated for the live root device. No probe file is introduced on the production VPS.
 
 Cross-scope hardlink conflicts count distinct device/inode pairs, independent of directory iteration order. Any cross-scope alias keeps the comparison partial; total physical bytes still count each inode once.
+
+## Инструменты
+
+Администрирование → Хранилище показывает четыре временные категории инструмента и физический объём по аккаунтам, отдельно от личной квоты. В Лимитах срок результата (1–168 ч, по умолчанию 24). При 507 проверь свободное место, общий временный лимит и резервы, а не удаляй исходники вручную. ZIP резервирует место при запросе; при нехватке доступно скачивание отдельных готовых файлов. Для cancel/delete_failed используй повтор удаления через UI. При аварии worker сохраняет журнал и восстанавливает FIFO, после повторяющейся ошибки отдаёт очередь следующим задачам. [Ручная проверка](TOOLS_REGRESSION_REPORT.md).

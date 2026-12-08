@@ -131,7 +131,7 @@ Current source index for `feature/storage-architecture-v2`. Entries are actual s
 
 ## PostgreSQL and tests
 
-45 versioned SQL migrations: `0001_batch_lifecycle.sql` through `0046_storage_admission.sql`. Migrations 0037–0046 implement V2 ownership, storage, registry and quota changes; 0040 removes obsolete archive retries. Never delete migration history or rewrite applied migrations. `server/db/migration_runner.py` applies them in order.
+Versioned SQL migrations: `0001_batch_lifecycle.sql` through `0056_tools_upload_integrity.sql`. Migrations 0037–0046 implement V2 ownership, storage, registry and quota changes; 0040 removes obsolete archive retries. Never delete migration history or rewrite applied migrations. `server/db/migration_runner.py` applies them in order.
 
 66 backend test modules in `PhotoSorter/backend/tests/`; historical stage names are regression coverage, not alternate production versions. Frontend Vitest and Playwright check current UI. `ci_fresh_ubuntu.sh`, `ci_vm_health.py`, `ci_release_load.py` are disposable CI-only acceptance harnesses, never installation commands on production.
 
@@ -145,3 +145,20 @@ Current source index for `feature/storage-architecture-v2`. Entries are actual s
 - `PhotoSorter/tools/maintenance/disk_tree.py`: independent root-device physical census and lower-bound deleted-open FD observations.
 - `PhotoSorter/tools/maintenance/storage_check_history.py`: bounded host measurement history.
 - `PhotoSorter/frontend/src/features/admin/storage/StorageControl.vue`: byte-level control, residuals, unknown objects and history; no request-time disk scan.
+
+## Tools conversion
+
+| Path (relative to PhotoSorter) | Purpose |
+|---|---|
+| `backend/server/api/routes/tools.py` | Owner-isolated authenticated API, resumable transfer, download, retention |
+| `backend/server/services/tool_jobs.py` | Manifest, input/output admission receipts, scheduling, retry, deletion requests |
+| `backend/server/services/tool_storage.py` | Typed paths, registry handoff, pins and physical checks |
+| `backend/server/services/tool_archives.py` | Existing ZIP builder/lease/Range integration |
+| `backend/server/services/tool_cleanup.py` | Expiry, deletion, account lifecycle |
+| `backend/server/media/tool_conversion.py` | Isolated Pillow/FFmpeg primitives |
+| `backend/server/workers/tool_conversion.py` | Per-file journal, conversion, publication, restart recovery |
+| `backend/server/db/migrations/0054_tools_conversion.sql`, `0055_tools_recovery.sql`, `0056_tools_upload_integrity.sql` | Additive schema, queue payload, recovery fences, chunk digests |
+| `frontend/src/features/tools/`, `api/tools.ts`, `types/tools.ts`, `utils/toolTransfer.ts` (frontend paths under src) | UI, API types and shared upload runner |
+| `backend/tests/test_tool_conversion.py` | Isolated conversion tests, not executed for this change |
+
+[Tools contract](docs/TOOLS_CONVERSION.md) · [regression report](docs/TOOLS_REGRESSION_REPORT.md).

@@ -35,3 +35,9 @@ Only safe exclusive link on same filesystem and immutable source; copy fallback 
 Archive assembled solely by authorized GET on demand; existing valid ZIP reused, CRC and Range supported, response lease ends on completion/error/abort. Date is manual or processing date from batch/run metadata; construction and side folders are presentation. Do not use archive member names as filesystem authority. Video appears in its own branch, temporary recognition frames never included.
 
 [Operational guide](OPERATIONS.md) · [Backup and restore](BACKUP_RESTORE.md) · [Final acceptance](STORAGE_V2_FINAL_REPORT.md).
+
+## Временные задания инструментов
+
+`uploading → queued → running → completed / completed_with_errors`. Файл: `uploading → ready → publishing → completed` (или failed). Перед декодированием проверяется полный журнал подтверждённых SHA-256 частей. Оригинал удаляется только после проверенной атомарной публикации и commit метаданных результата. Неудачные оригиналы остаются для повтора. Срок результатов — от завершения задания; 24 часа по умолчанию. Незавершённая загрузка истекает после 24 часов неактивности. ZIP создаётся по запросу и живёт 1 час с публикации, без удаления при активном скачивании.
+
+DELETE → deleting → прекращение работы → эксклюзивная блокировка каталога → восстановление оставшихся ZIP-резервов → безопасное удаление только job UUID → реестр → удаление метаданных (или expired при автоочистке). Ошибка → delete_failed, повтор DELETE. При удалении аккаунта его задания очищаются прежде удаления пользователя. Никаких изменений существующей политики хранения ФО.

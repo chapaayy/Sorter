@@ -33,3 +33,10 @@ Stage 3 не добавляет таблицы или миграционные S
 ## Stage 4 — additive heartbeat
 
 `0007_service_heartbeat.sql` создаёт `service_heartbeats(service PRIMARY KEY, instance_id UUID, seen_at TIMESTAMPTZ)` и индекс по seen_at. Не удаляет и не изменяет старые rows, credentials, uploads, runs, результирующие manifests. Миграция идемпотентна, применяется в той же транзакции что предыдущие миграции. Парсер `migration_runner.py` теперь пропускает полные строки `-- SQL comment` до разделения на `;`, чтобы пунктуация комментариев не исполнялась как SQL. Как прежде, процедурные SQL-блоки не поддерживаются.
+
+## Актуальное дополнение Storage V2: Tools (ветка feature/storage-architecture-v2)
+
+- `0054_tools_conversion.sql`: новые tool_jobs, tool_files, tool_settings, nullable work_queue.tool_job_id и расширение payload CHECK с сохранением прежних четырёх вариантов.
+- `0055_tools_recovery.sql`: журнал отменённых идентификаторов и счётчик восстановления.
+- `0056_tools_upload_integrity.sql`: ограниченный массив SHA-256 частей загрузки.
+- Все миграции применяет существующий migration runner по порядку. Нет сброса БД, переноса файлов или изменения старых записей/профилей. Поддерживаемая исходная ревизия этого изменения — Storage V2 834da9b, не старая main. Реальное применение миграций не проверено; использовать штатный обновлятор после бэкапа, не выполнять SQL вручную.

@@ -1,20 +1,39 @@
-# Tools conversion — isolated media implementation
+# Инструменты → Перекодирование (Storage V2)
 
-Status: partial implementation only. This module is not exposed by HTTP, the FIFO
-or the UI yet. Do not treat it as a deployed Tools feature.
+Статус: функциональность внесена в исходный код ветки feature/storage-architecture-v2; runtime-приёмка и сборка не выполнялись по поручению владельца. Основа 834da9b, из main использовано только адаптированное изолированное ядро (ранний коммит 027052b). Ни отдельного сервиса, ни очереди, ни storage root не добавлено.
 
-The conversion core is adapted from the isolated media module at main cd8a946;
-the active branch remains Storage V2. It uses the active branch's local-only
-probe and FFmpeg runner, including the kernel file-size cap. The caller must
-hold a Storage V2 reservation and supply its byte ceiling; the Pillow output
-wrapper also enforces that ceiling. The caller owns typed paths, locks, safe
-publication, registry handoff, deletion, authorization and durable job state.
-Input is never deleted by the media primitives. No ordinary FO profile changes.
+## Пользовательский сценарий
 
-Selected resolution is an aspect-ratio-preserving bounding box, no enlargement
-for photos. Transparent pixels become white for formats without alpha.
-Encoders and muxers are detected from the installed FFmpeg. No tests run yet.
+Инструменты → Перекодирование → выбрать/перетащить смешанный набор файлов → профиль фото и профиль видео → подтверждение → существующий центр загрузок. После последнего finish возникает запись tool_conversion в work_queue, ровно один существующий worker выполняет её в FIFO. Список и подробности показывают фактическое состояние, очередь, файлы, ошибки, готовые размеры и срок. Можно скачать каждый готовый файл или ZIP, повторить неудачные, отменить активные или удалить завершённые. Для паузы и обрыва используются подтверждённые смещения, повторный выбор оригиналов после обновления страницы и проверка SHA-256 каждой уже переданной части.
 
-Remaining integration: typed temporary categories and ownership, manifest and
-durable admission, shared FIFO, upload center, account lifecycle, archive cache,
-cleanup, API, UI, retention settings, migrations and full diff review.
+## Форматы
+
+Фото: JPG, PNG, WebP, BMP, TIFF (фактические доступные кодеки Pillow). Качество JPG/WebP 1–100, разрешение — ограничивающий прямоугольник с сохранением пропорций и без увеличения фотографий, force отключает no-op. EXIF orientation учитывается, прозрачность заменяется белым в форматах без alpha.
+
+| Контейнер | Видео | Аудио |
+|---|---|---|
+| MP4 | H.264, H.265 | AAC, MP3 |
+| WebM | VP9, VP8 | Opus, Vorbis |
+| MOV | H.264, H.265 | AAC, PCM |
+| MKV | H.264, H.265, VP9 | AAC, Opus, FLAC |
+| AVI | MPEG-4 | MP3, PCM |
+
+Из матрицы UI показывает только установленное в FFmpeg. Auto выбирает первый доступный совместимый кодек. Профили проверяются сервером, FPS 1–120, видеоразмер чётный. Совместимые файлы могут сохраняться без кодирования; для видео отдельно выбирается copy/encode каждого основного потока, remux при необходимости. При преобразовании поддерживается основной видео- и первый аудиопоток, не обещается сохранение всех дополнительных дорожек, субтитров, вложений, анимации и исходных метаданных. При полном no-op файл сохраняется целиком. Ядро не меняет обычные профили ФО.
+
+## Манифест и хранение
+
+- 1–1000 файлов, фото до 60 МиБ, видео до 2 ГиБ, задание до 10 ГиБ; до 3 активных заданий на аккаунт и 20 общих. Часть 16 МиБ (последняя — остаток), до 128 контрольных сумм на файл.
+- Единый admission до регистрации манифеста: округлённый размер оригинала плюс консервативный output ceiling. Для видео — max(64 МиБ, 4 × input), максимум 8 ГиБ; для BMP/TIFF/PNG — max(input, PIXEL_LIMIT × 5 + 4 МиБ); для других фото — max(input, min(256 МиБ, max(16 МиБ, 8 × input))). Выход сверх потолка отклоняется безопасно, оригинал остаётся для retry. Консервативный резерв может отклонить набор, который фактически занял бы меньше.
+- `app/temporary/tools/{session_uuid}/originals/`, staging/, outputs/, archives/. Все пути типизированы, файлы называются по UUID; безопасные имена скачивания хранятся отдельно, коллизии устраняются суффиксами. Реестр Storage V2 учитывает владельца, физические inode, реальные размеры и ожидаемые файлы. Ноль personal charge; общий temporary limit и configured physical reserve обязательны.
+- Файл сначала валидируется по SHA-256 частей, затем преобразуется в приватный ограниченный по размеру staging. Journal publishing хранит размер/action перед атомарным publish. No-op — проверенный hardlink/copy через staging. После durable registry/DB completion удаляется исходник. При ошибке исходник сохраняется, частичный output не доступен для скачивания.
+- При рестарте running возвращается в исходную FIFO-позицию, completed не пересчитывается, publishing восстанавливается из журнала. После трёх повторных неожиданностей освобождается FIFO с completed_with_errors; ручной retry получает новую позицию. Ошибка конкретного файла не мешает остальным. ETA только при реальном измерении на последнем видео.
+
+## Скачивание и удаление
+
+Отдельный результат и ZIP используют существующий LeasedFileResponse и Range. ZIP строится из completed-файлов по запросу, с проверкой CRC, именами без traversal, atomic publish и существующим admission lease. TTL ZIP — 3600 секунд с публикации, кэш не удаляется при активном читателе. Будущий ZIP не резервируется заранее: при запросе возможен 507; отдельные файлы доступны.
+
+Срок результатов 24 часа от завершения (включая retry), админ меняет 1–168 ч для последующих завершений. Незавершённые загрузки истекают после 24 ч без активности. Автоистечение удаляет файлы и оставляет историю expired; явный DELETE полностью удаляет метаданные задания после физической очистки и сверки. Отмена на upload/queue/run запрещает дальнейшую запись, снимает queued, просит worker остановиться и ждёт освобождения pin; оставшиеся ZIP leases восстанавливает штатный registry recovery. Ошибку удаления можно повторить. Отмена fenced tombstone на 7 дней.
+
+Владелец и administrator могут читать/скачивать/удалять чужие задания; обычный аккаунт — только свои. Upload/retry строго собственника. Удаление аккаунта сначала удаляет его временные задания; transfer постоянных ФО не переносит временные задания, активные задачи блокируют transfer.
+
+[API](API.md) · [Storage V2](STORAGE_ARCHITECTURE_V2.md) · [приёмка и регрессии](TOOLS_REGRESSION_REPORT.md).

@@ -7,7 +7,7 @@
 - Host root по умолчанию `/opt/Sorter/storage`, закрепляется в root-only .env.generated. `MAP_STORAGE_ROOT` — host pin, `MAP_APP_STORAGE_ROOT` — process root (в контейнере /storage/app, в тестах изолированный override). Один app bind для всех четырёх Python-сервисов с UID/GID 10001:10001; общая ФС необходима для atomic rename/hardlink. Rootfs read-only, /tmp 64 MiB, /var/tmp 32 MiB; нативный TMPDIR — managed leased scratch.
 - PostgreSQL 17 Alpine (70:70), Caddy (root) имеют отдельные постоянные binds `infrastructure/postgres/data`, `infrastructure/caddy/{data,config}`. App не получает их, updater private paths или Docker socket. PostgreSQL на private network без публичного порта. Updater control read-only; только API видит узкий Unix RPC.
 - Typed keys: user BIGINT, batch/upload/session UUID, run ID YYYYMMDDTHHMMSS-12hex, full SHA-256, полный model signature. Display name, SAM address and browser filename are metadata, not filesystem authority. Descriptor-relative no-follow access. SQL owner relation + path validation, immutable media, atomic publish and recovery. Unknown files are reported, never blindly removed.
-- Tree: [PROJECT_MAP](../PROJECT_MAP.md), [all 51 categories](STORAGE_V2_FINAL_CATALOG.md). No active mounts to PhotoSorter/data/Models; no legacy named volumes. Three reserved/virtual namespaces (run_state, reference_gallery, FO spilled embeddings) are not independent active writers. Host config, engine shared layers, tmpfs, external backups/diagnostics, browser storage are distinct boundaries.
+- Tree: [PROJECT_MAP](../PROJECT_MAP.md), [all 55 categories](STORAGE_V2_FINAL_CATALOG.md). No active mounts to PhotoSorter/data/Models; no legacy named volumes. Three reserved/virtual namespaces (run_state, reference_gallery, FO spilled embeddings) are not independent active writers. Host config, engine shared layers, tmpfs, external backups/diagnostics, browser storage are distinct boundaries.
 
 ## Reference and FO policy
 
@@ -40,3 +40,7 @@
 ## Scope and evidence
 
 Owner/viewer model only; viewer grant is permission, not ownership. Public ACME/domain and actual production VPS capacity require operator acceptance. COCO workload verifies real media/runtime lifecycle, not outdoor-advertising matching accuracy. Check exact CI revisions, per-service VM samples, workload report and observed metrics before closing stage 10. No automatic deployment or migration; portable side export in main is independent, import deferred to a separate task.
+
+## Tools temporary storage
+
+Four typed categories (`tool_original`, `tool_fragment`, `tool_output`, `tool_archive`) use `app/temporary/tools/{session_uuid}/`. The registry resolves owner/file relation against tool_jobs/tool_files, accounts physical inodes once and charges zero personal bytes. The existing admission lock serializes durable input/output receipts with FO/reference receipts and temporary leases. Conversion output ceiling is enforced during writes, not just estimated after completion. ZIP takes an ordinary transient reservation when requested; its work key remains attributable through a crash. Cleanup cannot delete a tree while a shared job pin, running FIFO task, or matching outstanding ZIP reservation exists. No extra storage root, process, queue or quota subsystem. See [contract](TOOLS_CONVERSION.md).

@@ -28,3 +28,9 @@ sudo bash -c 'set -e; apt-get update; apt-get install -y git ca-certificates; gi
 ### Storage control
 
 Administration → Storage → Control exposes independent physical tree measurements, directory overhead, unresolved residuals and bounded history. Root-filesystem measurements are separate from personal quotas and Docker virtual image sizes. See [operations](docs/OPERATIONS.md) for limitations and the manual diagnostic command.
+
+## Инструменты
+
+В боковом меню **Инструменты → Перекодирование**: смешанные задания фото/видео, общий загрузочный центр, единая FIFO, скачивание файлов и ZIP по запросу. Все данные инструмента временные и не расходуют персональную квоту; Storage Guard и общий временный лимит действуют. Результаты по умолчанию хранятся 24 часа после завершения. Срок настраивается в Администрирование → Хранилище → Лимиты.
+
+[Контракт инструмента](docs/TOOLS_CONVERSION.md) · [Риски и ручная приёмка](docs/TOOLS_REGRESSION_REPORT.md). Реализация в исходниках; проверка сборки, миграций и эксплуатации на VPS ещё не проведена.

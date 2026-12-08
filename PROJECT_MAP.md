@@ -7,6 +7,7 @@ Browser: Vue 3 / TypeScript / Pinia / Vue Router
   /fo, /fo/:batchId       uploads, resume, gallery, processing
   /references            shared library / regions / sides
   /queue                 unified FIFO and history
+  /tools, /tools/conversion[/:jobId] temporary conversion
   /results, /results/:id immutable results and ZIP
   /admin                 owner: users, models, performance, storage, updater
   /settings, /logs, /login, /register
@@ -19,11 +20,13 @@ Caddy :80/:443 ───► FastAPI api:8000 ───► PostgreSQL 17
 PostgreSQL work_queue ──► worker (FIFO leader)
                           ├─ media normalization
                           ├─ reference preparation and publication
+                          ├─ tool_conversion (same CPU/leader)
                           └─ real CPU MegaLoc / grouping / matching / result export
 PostgreSQL thumbnail_tasks ──► thumbnail worker ─► scoped WebP cache
 PostgreSQL cleanup tasks ──► cleanup worker
                             ├─ batch / run deletion, retention
                             ├─ temporary and reference GC
+                            ├─ Tools cancellation / expiry / account removal
                             └─ bounded registry reconciliation
 Host systemd timer ──► bounded PostgreSQL log maintenance
 Host updater ──► protected backups / isolated BuildKit / approved branch
@@ -89,3 +92,5 @@ See [installation](docs/DEPLOYMENT.md), [lifecycle](docs/DATA_LIFECYCLE.md), [ba
 - Independent host storage-tree check: `host_logs.py → storage_tree.py → storage-host.json → /api/storage/usage`; physical directory blocks and signed comparison separate from quota ledger. FO chunk append and receipt use a per-part kernel lease, observed nonblocking by registry.
 
 - Root-device physical census: `disk_tree.py` reuses the bounded tree walker, excludes mountpoints, measures visible Docker/default containerd/system paths, and samples unlinked FDs. `storage_check_history.py` preserves bounded measurement history in the existing host report; Vue `StorageControl.vue` renders observations and incomplete states.
+
+**Tools:** browser manifest → shared upload center → `/api/tools/jobs` → `tool_jobs/tool_files` receipts with SHA-256 chunks and admission → single FIFO → verified staging → atomic publication → registry/DB commit → original removal. Separate temporary tree; shared download builder, Range/pins and expiry. See [contract](docs/TOOLS_CONVERSION.md).
