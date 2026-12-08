@@ -73,7 +73,7 @@ def build_space(root,needed,*,message="Недостаточно места дл�
     finally:
         os.close(fd)
 
-def sweep_folder(folder,*,reference=False,now=None):
+def sweep_folder(folder,*,reference=False,tools=False,now=None):
     """Delete only expired, recognized archives/fragments/locks, never active ones."""
     now=time.time() if now is None else now
     try:
@@ -85,7 +85,7 @@ def sweep_folder(folder,*,reference=False,now=None):
     except (OSError,ValueError):
         return 0
     removed=0
-    pattern,tmp=(REF_NAME,REF_TMP) if reference else (FO_NAME,FO_TMP)
+    pattern,tmp=(REF_NAME,FO_TMP) if tools else (REF_NAME,REF_TMP) if reference else (FO_NAME,FO_TMP)
     try:
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -129,4 +129,5 @@ def collect():
                 removed+=sweep_folder(folder)
             except (OSError,ValueError):continue
     removed+=sweep_folder(managed_prefix(Category.ZIP_REFERENCES),reference=True)
-    return removed
+    from .tool_cleanup import sweep_archives
+    return removed+sweep_archives()

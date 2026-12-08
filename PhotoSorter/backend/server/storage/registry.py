@@ -125,8 +125,9 @@ def observe(db,root,keys,generation=None,onerror=lambda:None):
         "SELECT session_id,upload_id FROM reference_import_files WHERE upload_id=ANY(%s::uuid[])",
         ([p[4]["upload_uuid"] for p in pending if p[2]=="reference_upload_part"],))}
     tool_ids=list({p[4]["session_uuid"] for p in pending if p[2].startswith("tool_")})
-    tool_jobs={str(r["id"]):r for r in db.execute("SELECT id,owner_id,state FROM tool_jobs WHERE id=ANY(%s::uuid[])",(tool_ids,))}
-    tool_files={str(r["id"]):r for r in db.execute("SELECT f.* FROM tool_files f WHERE f.job_id=ANY(%s::uuid[])",(tool_ids,))}
+    tool_jobs={str(r["id"]):r for r in db.execute("SELECT id,owner_id,state FROM tool_jobs WHERE id=ANY(%s::uuid[])",(tool_ids,))} if tool_ids else {}
+    tool_file_ids=[p[4]["upload_uuid"] for p in pending if p[2].startswith("tool_") and "upload_uuid" in p[4]]
+    tool_files={str(r["id"]):r for r in db.execute("SELECT f.* FROM tool_files f WHERE f.id=ANY(%s::uuid[])",(tool_file_ids,))} if tool_file_ids else {}
     values=[]
     for key,st,category,scope,fields,issue,kind in pending:
         user=int(fields["user_id"]) if "user_id" in fields else None
@@ -143,7 +144,9 @@ def observe(db,root,keys,generation=None,onerror=lambda:None):
                         expected=item["source_ext"] if category=="tool_original" else item["target_ext"]
                         if fields.get("ext")!=expected:issue=issue or "unexpected_tool_path"
                         if category=="tool_output" and item["state"]=="completed" and st.st_size!=item["output_bytes"]:issue=issue or "size_mismatch"
-                elif not re.fullmatch(r"(?:[a-f0-9]{64}\\.(?:zip|lock)|\\.archive-[A-Za-z0-9_-]+\\.tmp)",key.rsplit("/",1)[-1]):issue=issue or "unexpected_tool_archive"
+                        if category=="tool_original" and item["state"] in ("ready","failed") and st.st_size!=item["declared_size"]:issue=issue or "size_mismatch"
+                        if category=="tool_original" and item["state"]=="uploading" and not item["received"]<=st.st_size<=item["declared_size"]:issue=issue or "part_receipt_size_mismatch"
+                elif not re.fullmatch(r"(?:[a-f0-9]{64}\.(?:zip|lock)|\.archive-[A-Za-z0-9_-]+\.tmp)",key.rsplit("/",1)[-1]):issue=issue or "unexpected_tool_archive"
         if category=="transcode_temp":
             batch=task_rows.get(fields["task_id"])
             if batch is None:issue=issue or "orphan_transcode"

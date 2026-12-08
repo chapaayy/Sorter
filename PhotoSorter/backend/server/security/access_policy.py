@@ -24,6 +24,7 @@ def authorize(user, method, path):
         if level(user,"results.view")!="none" and level(user,action)!="none":return
     if method=="GET" and path in ("/api/auth/storage","/api/auth/profile","/api/activity/own"):return
     tool_id=r"[0-9a-fA-F-]{36}"
+    if path=="/api/work-queue" and method=="GET":return  # route filters tools-only for accounts without queue.view
     if path=="/api/tools/capabilities" and method=="GET":return
     if path=="/api/tools/jobs" and method in ("GET","POST"):return
     if re.fullmatch(rf"/api/tools/jobs/{tool_id}",path) and method in ("GET","DELETE"):return

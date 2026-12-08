@@ -97,9 +97,11 @@ def aggregate(db):
     reserved=budgets["disk_reserved_bytes"]
     incoming=db.execute("""SELECT count(*) AS files,coalesce(sum(greatest(declared_size-received,0)),0)::bigint AS remaining_bytes FROM uploads WHERE NOT finalized AND kind='fo'""").fetchone()
     reference_incoming=db.execute("""SELECT count(*) AS files,coalesce(sum(greatest(f.declared_size-f.received,0)),0)::bigint AS remaining_bytes FROM reference_import_files f JOIN reference_import_sessions s ON s.id=f.session_id WHERE f.state='pending' AND s.upload_state='uploading'""").fetchone()
+    tool_incoming=db.execute("""SELECT count(*) AS files,coalesce(sum(greatest(f.declared_size-f.received,0)),0)::bigint AS remaining_bytes
+      FROM tool_files f JOIN tool_jobs t ON t.id=f.job_id WHERE f.state='uploading' AND t.state='uploading'""").fetchone()
     return {"categories":categories,"owners":owners,"devices":devices,"temporary":temporary,"issues":issues,
             "missing_expected":missing,"cross_owner_inode_conflicts":conflicts,"reserved_bytes":reserved,"reservations":reservations,"temporary_budget":temporary_budget,
-            "unfinished_fo":incoming,"unfinished_references":reference_incoming,
+            "unfinished_fo":incoming,"unfinished_references":reference_incoming,"unfinished_tools":tool_incoming,
             "temporary_operations":temporary_operations(db),
             "allocated_bytes":sum(r["allocated_bytes"] for r in categories.values()),
             "logical_bytes":sum(r["logical_bytes"] for r in categories.values())}

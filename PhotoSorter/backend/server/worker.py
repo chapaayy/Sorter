@@ -50,7 +50,11 @@ def _process_task(item,warm):
         return
     if item['kind']=='tool_conversion':
         from .workers import tool_conversion
-        return tool_conversion.run(item,stopping=lambda:not RUN,cpus=_configure_cpu(item['kind']))
+        try:cpus=_configure_cpu(item['kind'])
+        except Exception:
+            tool_conversion._settle(item['id'],item['seq'],unexpected=True)
+            raise
+        return tool_conversion.run(item,stopping=lambda:not RUN,cpus=cpus)
     if item['kind']=='media_preparation':
         cpus=_configure_cpu(item['kind'])
         return media_prepare.run(item,stopping=lambda:not RUN,cpus=cpus)

@@ -10,7 +10,7 @@ from app import config
 from ..storage.accounting import snapshot
 
 KINDS={
- "expired_archives":(("zip_results","zip_construction","zip_references","zip_fragment","archive_lock"),ARCHIVE_TTL_SECONDS),
+ "expired_archives":(("zip_results","zip_construction","zip_references","zip_fragment","archive_lock","tool_archive"),ARCHIVE_TTL_SECONDS),
  "unused_thumbnails":(("fo_thumbnail","reference_thumbnail"),86400),
  "abandoned_scratch":(("scratch","atomic_fragment","model_download"),TEMPORARY_GRACE_SECONDS),
 }

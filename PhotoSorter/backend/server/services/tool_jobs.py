@@ -28,9 +28,9 @@ def admin(user):
     from ..security.access_policy import is_owner
     return is_owner(user) or user.get('role_id')=='administrator'
 
-def access(db,user,job_id,*,lock=False):
+def access(db,user,job_id,*,lock=False,own=False):
     row=db.execute('SELECT * FROM tool_jobs WHERE id=%s'+(' FOR UPDATE' if lock else ''),(job_id,)).fetchone()
-    if not row or (row['owner_id']!=user['id'] and not admin(user)):
+    if not row or (row['owner_id']!=user['id'] and (own or not admin(user))):
         raise HTTPException(404,'Задание не найдено')
     return row
 
@@ -65,7 +65,7 @@ def profiles(photo,video,kinds):
     return p,v
 
 def name(value):
-    if not isinstance(value,str) or not 1<=len(value)<=200 or value in ('.','..') or any(ord(c)<32 or ord(c)==127 or c in '/\\' for c in value) or value.endswith(('.', ' ')):
+    if not isinstance(value,str) or not 1<=len(value)<=200 or value in ('.','..') or any(ord(c)<32 or ord(c)==127 or c in '/\\' for c in value) or any(c in value for c in '<>:"|?*') or any(0xD800<=ord(c)<=0xDFFF for c in value) or value.endswith(('.', ' ')):
         raise HTTPException(422,'Недопустимое имя файла')
     return value
 
@@ -103,21 +103,26 @@ def manifest(items,photo,video):
         r.update(target_ext=target,output_name=candidate,output_limit=cap(r['media_kind'],r['declared_size'],target))
     return rows,p,v
 
+def check_active_limit(db,owner):
+    if db.execute("SELECT count(*) AS n FROM tool_jobs WHERE owner_id=%s AND state IN ('uploading','queued','running','deleting','delete_failed')",(owner,)).fetchone()['n']>=3:
+        raise HTTPException(409,'Не более трёх активных заданий на аккаунт')
+    if db.execute("SELECT count(*) AS n FROM tool_jobs WHERE state IN ('uploading','queued','running','deleting','delete_failed')").fetchone()['n']>=20:
+        raise HTTPException(409,'Достигнут общий лимит активных заданий инструментов')
+
 def create(user,job_id,title,items,photo,video):
     rows,p,v=manifest(items,photo,video)
     title=name(title)
     with connect() as db:
         fifo(db);admission.lock(db);actor(db,user)
+        if db.execute("SELECT 1 FROM tool_cancelled_ids WHERE owner_id=%s AND job_id=%s",(user['id'],job_id)).fetchone():
+            raise HTTPException(409,'Задание отменено')
         existing=db.execute('SELECT * FROM tool_jobs WHERE id=%s FOR UPDATE',(job_id,)).fetchone()
         if existing:
             saved=db.execute('SELECT '+','.join(rows[0])+' FROM tool_files WHERE job_id=%s ORDER BY ordinal',(job_id,)).fetchall()
             if existing['owner_id']!=user['id'] or existing['name']!=title or existing['photo_profile']!=p or existing['video_profile']!=v or saved!=rows:
                 raise HTTPException(409,'Идентификатор задания уже используется')
             return detail(db,existing)
-        if db.execute("SELECT count(*) AS n FROM tool_jobs WHERE owner_id=%s AND state IN ('uploading','queued','running','deleting','delete_failed')",(user['id'],)).fetchone()['n']>=3:
-            raise HTTPException(409,'Не более трёх активных заданий на аккаунт')
-        if db.execute("SELECT count(*) AS n FROM tool_jobs WHERE state IN ('uploading','queued','running','deleting','delete_failed')").fetchone()['n']>=20:
-            raise HTTPException(409,'Достигнут общий лимит активных заданий инструментов')
+        check_active_limit(db,user['id'])
         needed=sum(admission.rounded(r['declared_size'])+admission.rounded(r['output_limit']) for r in rows)
         admission.admit(db,needed,temporary=needed,owner=user['id'],personal=0)
         job=db.execute("INSERT INTO tool_jobs(id,owner_id,name,photo_profile,video_profile) VALUES(%s,%s,%s,%s,%s) RETURNING *",(job_id,user['id'],title,Jsonb(p),Jsonb(v))).fetchone()
@@ -141,6 +146,8 @@ def listing(user,limit,offset):
             (SELECT count(*) FROM tool_files f WHERE f.job_id=t.id AND f.state='completed') AS completed_count,
             (SELECT count(*) FROM tool_files f WHERE f.job_id=t.id AND f.state='failed') AS failed_count,
             (SELECT coalesce(sum(output_bytes),0) FROM tool_files f WHERE f.job_id=t.id AND f.state='completed') AS output_bytes,
+            (SELECT coalesce(sum(received),0) FROM tool_files f WHERE f.job_id=t.id) AS received_bytes,
+            (SELECT coalesce(sum(declared_size),0) FROM tool_files f WHERE f.job_id=t.id) AS declared_bytes,
             (SELECT q.queue_position FROM ("""+work_queue.QUEUE_ORDER_SQL+""") q JOIN work_queue w ON w.seq=q.seq WHERE w.tool_job_id=t.id) AS queue_position
             FROM tool_jobs t JOIN users u ON u.id=t.owner_id"""+where+' ORDER BY t.created_at DESC,t.id LIMIT %s OFFSET %s',(*args,limit,offset)).fetchall()
         return {'jobs':rows,'total':total}
@@ -170,7 +177,7 @@ def append(user,job_id,file_id,offset,data):
     if not 0<len(data)<=CHUNK:raise HTTPException(413,'Неверный размер части')
     with connect() as db:
         admission.lock(db);actor(db,user)
-        job=access(db,user,job_id,lock=True)
+        job=access(db,user,job_id,lock=True,own=True)
         if job['state']!='uploading':raise HTTPException(409,'Загрузка закрыта')
         row=file_row(db,job_id,file_id,lock=True)
         if row['state']!='uploading' or row['received']!=offset or offset+len(data)>row['declared_size']:
@@ -194,12 +201,13 @@ def append(user,job_id,file_id,offset,data):
 
 def enqueue(db,job_id):
     db.execute("INSERT INTO work_queue(kind,tool_job_id,state) VALUES('tool_conversion',%s,'queued') ON CONFLICT(tool_job_id) WHERE tool_job_id IS NOT NULL AND state IN ('queued','running') DO NOTHING",(job_id,))
-    db.execute("UPDATE tool_jobs SET state='queued',updated_at=now(),finished_at=NULL,expires_at=NULL,error=NULL,eta_seconds=NULL WHERE id=%s",(job_id,))
+    db.execute("""UPDATE tool_jobs SET state='queued',updated_at=now(),finished_at=NULL,expires_at=NULL,error=NULL,eta_seconds=NULL,
+        recovery_attempts=0,progress=(SELECT 100.0*count(*) FILTER(WHERE state='completed')/greatest(count(*),1) FROM tool_files WHERE job_id=%s) WHERE id=%s""",(job_id,job_id))
 
 def finish_upload(user,job_id,file_id):
     with connect() as db:
         fifo(db);admission.lock(db);actor(db,user)
-        job=access(db,user,job_id,lock=True)
+        job=access(db,user,job_id,lock=True,own=True)
         row=file_row(db,job_id,file_id,lock=True)
         if job['state'] not in ACTIVE+FINAL:raise HTTPException(409,'Задание недоступно')
         if row['state']!='uploading':return {'finalized':True}
@@ -216,11 +224,12 @@ def finish_upload(user,job_id,file_id):
 def retry(user,job_id):
     with connect() as db:
         fifo(db);admission.lock(db);actor(db,user)
-        job=access(db,user,job_id,lock=True)
+        job=access(db,user,job_id,lock=True,own=True)
         if job['state'] in ('queued','running'):return {'state':job['state']}
         if job['state']!='completed_with_errors' or job['expires_at'] is None or db.execute("SELECT %s<=now() AS due",(job['expires_at'],)).fetchone()['due']:
             raise HTTPException(409,'Повторная обработка недоступна')
-        rows=db.execute("SELECT * FROM tool_files WHERE job_id=%s AND state='failed'",(job_id,)).fetchall()
+        check_active_limit(db,job['owner_id'])
+        rows=db.execute("SELECT * FROM tool_files WHERE job_id=%s AND state IN ('failed','ready','publishing')",(job_id,)).fetchall()
         if not rows:raise HTTPException(409,'Нет файлов с ошибками')
         with storage.pin(job_id):
             for row in rows:
@@ -233,13 +242,24 @@ def retry(user,job_id):
 
 def request_delete_locked(db,job_id,*,expire=False):
     # Running queue entry is kept until the worker releases its pin.
+    if not expire:
+        db.execute("""INSERT INTO tool_cancelled_ids(owner_id,job_id)
+            SELECT owner_id,id FROM tool_jobs WHERE id=%s ON CONFLICT DO NOTHING""",(job_id,))
     db.execute("UPDATE tool_jobs SET state='deleting',expire_only=%s,error=NULL,updated_at=now() WHERE id=%s",(expire,job_id))
     db.execute("UPDATE work_queue SET state='stopped',finished_at=now() WHERE tool_job_id=%s AND state='queued'",(job_id,))
 
 def request_delete(user,job_id):
     with connect() as db:
         fifo(db)
-        job=access(db,user,job_id,lock=True)
+        actor(db,user)
+        job=db.execute("SELECT owner_id FROM tool_jobs WHERE id=%s FOR UPDATE",(job_id,)).fetchone()
+        if job is None:
+            # Also fences a create whose HTTP response was lost or aborted.
+            if db.execute("SELECT count(*) AS n FROM tool_cancelled_ids WHERE owner_id=%s AND cancelled_at>now()-interval '1 hour'",(user['id'],)).fetchone()['n']>=1000:
+                raise HTTPException(429,'Слишком много запросов отмены')
+            db.execute("INSERT INTO tool_cancelled_ids(owner_id,job_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(user['id'],job_id))
+            return {'state':'deleting'}
+        if job['owner_id']!=user['id'] and not admin(user):raise HTTPException(404,'Задание не найдено')
         request_delete_locked(db,job_id)
     return {'state':'deleting'}
 

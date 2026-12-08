@@ -58,7 +58,9 @@ def download(user,job_id,file_id=None):
             # Lock inode also belongs to registry, even for cached ZIP hits.
             with connect() as db:storage.sync(db,target,lock)
         return LeasedFileResponse(target,archive_pin=Pins(pin,archive_pin),media_type='application/zip',filename=job['name']+'.zip',headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
-    except BaseException:
+    except BaseException as exc:
         if archive_pin:archive_pin.close()
         pin.close()
+        import errno
+        if isinstance(exc,OSError) and exc.errno==errno.ENOSPC:raise HTTPException(507,'Недостаточно места для временного ZIP') from exc
         raise

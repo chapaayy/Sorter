@@ -14,16 +14,22 @@ LOG=logging.getLogger(__name__)
 
 class Stop:
     def __init__(self,job_id,stopping):
-        self.job_id=job_id;self.stopping=stopping;self.checked=0
-    def __call__(self):
-        if self.stopping():return True
+        self.job_id=job_id;self.stopping=stopping;self.checked=0;self.disk_checked=0;self.cancel=False
+    def cancelled(self):
+        if self.stopping() or self.cancel:return True
         now=time.monotonic()
         if now-self.checked<0.5:return False
         self.checked=now
         with connect() as db:
             row=db.execute("SELECT state FROM tool_jobs WHERE id=%s",(self.job_id,)).fetchone()
-            if not row or row['state']!='running':return True
-            storage.physical_check(db)
+            self.cancel=not row or row['state']!='running'
+        return self.cancel
+    def __call__(self):
+        if self.cancelled():return True
+        now=time.monotonic()
+        if now-self.disk_checked>=0.5:
+            self.disk_checked=now
+            with connect() as db:storage.physical_check(db)
         return False
 
 def _require_running(stop):
@@ -41,7 +47,10 @@ def _publish(job_id,row):
         if storage.size(target)!=row['output_bytes']:raise ValueError('Размер опубликованного результата не совпадает')
     elif row['action']=='keep':
         if storage.size(source)!=row['output_bytes']:raise ValueError('Исходник изменился')
-        link_or_copy(source,target)
+        def check_copy(amount):
+            if amount>admission.rounded(row['output_limit']):raise ValueError('Превышен лимит копирования')
+            with connect() as db:storage.physical_check(db,amount)
+        link_or_copy(source,target,reserve_copy=check_copy)
         import os
         from app.storage.filesystem import safe_read
         with safe_read(storage.ROOT,storage.relative(target)) as stream:os.fsync(stream.fileno())
@@ -107,30 +116,37 @@ def _counts(db,job_id):
     return db.execute("""SELECT count(*) AS total,count(*) FILTER(WHERE state='completed') AS completed,
         count(*) FILTER(WHERE state='failed') AS failed FROM tool_files WHERE job_id=%s""",(job_id,)).fetchone()
 
-def _settle(job_id,seq,*,stopping=False):
+def _settle(job_id,seq,*,stopping=False,unexpected=False):
     with connect() as db:
         tool_jobs.fifo(db)
         admission.lock(db)
-        job=db.execute("SELECT state FROM tool_jobs WHERE id=%s FOR UPDATE",(job_id,)).fetchone()
+        job=db.execute("SELECT state,recovery_attempts FROM tool_jobs WHERE id=%s FOR UPDATE",(job_id,)).fetchone()
         if not job:return
         if job['state']=='deleting':
             db.execute("UPDATE work_queue SET state='stopped',finished_at=now() WHERE seq=%s",(seq,))
             return
         counts=_counts(db,job_id)
-        if stopping or counts['completed']+counts['failed']!=counts['total']:
-            db.execute("UPDATE tool_jobs SET state='queued',eta_seconds=NULL,current_file=NULL,updated_at=now() WHERE id=%s",(job_id,))
+        unfinished=counts['total']-counts['completed']-counts['failed']
+        attempts=job['recovery_attempts']+(1 if unexpected else 0)
+        if stopping or (unfinished and attempts<3):
+            db.execute("UPDATE tool_jobs SET state='queued',recovery_attempts=%s,eta_seconds=NULL,current_file=NULL,updated_at=now() WHERE id=%s",(attempts,job_id))
             db.execute("UPDATE work_queue SET state='queued',started_at=NULL,finished_at=NULL,media_eta_seconds=NULL WHERE seq=%s",(seq,))
             return
-        state='completed_with_errors' if counts['failed'] else 'completed'
+        if unfinished:
+            # Keep source/staged data and publication journal for explicit
+            # retry, but release the global FIFO instead of blocking it forever.
+            db.execute("UPDATE tool_jobs SET error='Не удалось восстановить обработку. Повторите неудачные файлы или удалите задание.' WHERE id=%s",(job_id,))
+        state='completed_with_errors' if counts['failed'] or unfinished else 'completed'
         db.execute("""UPDATE tool_jobs SET state=%s,progress=100,current_file=NULL,eta_seconds=NULL,finished_at=now(),
             expires_at=now()+make_interval(hours=>(SELECT retention_hours FROM tool_settings)),updated_at=now() WHERE id=%s""",(state,job_id))
         db.execute("""UPDATE work_queue SET state=%s,finished_at=now(),media_progress_percent=100,media_eta_seconds=NULL,media_current_file=NULL,
-            media_total_count=%s,media_completed_count=%s,media_failed_count=%s WHERE seq=%s""",(state,counts['total'],counts['completed'],counts['failed'],seq))
+            media_total_count=%s,media_completed_count=%s,media_failed_count=%s WHERE seq=%s""",(state,counts['total'],counts['completed'],counts['failed']+unfinished,seq))
 
 def run(item,*,stopping,cpus):
     job_id,seq=item['id'],item['seq']
     stop=Stop(job_id,stopping)
     pin=None
+    unexpected=False
     try:
         with connect() as db:
             job=db.execute("SELECT * FROM tool_jobs WHERE id=%s FOR UPDATE",(job_id,)).fetchone()
@@ -140,7 +156,7 @@ def run(item,*,stopping,cpus):
         total=len(rows)
         done=sum(r['state'] in ('completed','failed') for r in rows)
         for row in rows:
-            _require_running(stop)
+            if stop.cancelled():raise InterruptedError('Обработка остановлена')
             source,stage,target=storage.paths(job_id,row)
             if row['state']=='completed':
                 storage.unlink(source);storage.unlink(stage)
@@ -150,7 +166,9 @@ def run(item,*,stopping,cpus):
             _progress(job_id,seq,done,total,row['name'])
             try:_convert(job,row,cpus,stop,seq,done,total)
             except InterruptedError:raise
-            except Exception:
+            except Exception as exc:
+                import psycopg
+                if isinstance(exc,psycopg.Error):raise
                 LOG.exception('Tool file %s failed',row['id'])
                 with connect() as db:
                     state=db.execute("SELECT state FROM tool_files WHERE id=%s",(row['id'],)).fetchone()['state']
@@ -160,7 +178,9 @@ def run(item,*,stopping,cpus):
                 storage.unlink(stage)
                 with connect() as db:
                     admission.lock(db);storage.sync(db,source,stage,target)
-                    db.execute("UPDATE tool_files SET state='failed',error='Не удалось обработать файл: формат, повреждение или лимит результата' WHERE id=%s",(row['id'],))
+                    from fastapi import HTTPException
+                    message=str(exc.detail) if isinstance(exc,HTTPException) else 'Не удалось обработать файл: формат, повреждение или лимит результата'
+                    db.execute("UPDATE tool_files SET state='failed',error=%s WHERE id=%s",(message[:500],row['id']))
             done+=1
             with connect() as db:
                 counts=_counts(db,job_id)
@@ -168,8 +188,9 @@ def run(item,*,stopping,cpus):
     except InterruptedError:
         pass
     except Exception:
+        unexpected=True
         LOG.exception('Tools job %s interrupted; journal retained for recovery',job_id)
         time.sleep(2)
     finally:
         if pin:pin.close()
-        _settle(job_id,seq,stopping=stopping())
+        _settle(job_id,seq,stopping=stopping(),unexpected=unexpected)

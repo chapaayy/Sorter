@@ -38,6 +38,7 @@ def tick():
           ORDER BY updated_at LIMIT 50 FOR UPDATE SKIP LOCKED""").fetchall()
         for row in due:tool_jobs.request_delete_locked(db,row['id'],expire=True)
         pending=db.execute("SELECT id FROM tool_jobs WHERE state='deleting' ORDER BY updated_at LIMIT 50").fetchall()
+        db.execute("DELETE FROM tool_cancelled_ids WHERE cancelled_at<now()-interval '7 days'")
     for row in pending:
         try:_delete(row['id'])
         except Exception:
@@ -49,5 +50,4 @@ def sweep_archives():
     # Reuse the same archive TTL, filename rules and nonblocking reader locks.
     with connect() as db:
         ids=[r['id'] for r in db.execute("SELECT id FROM tool_jobs WHERE state IN ('completed','completed_with_errors','queued','running')")]
-    for job_id in ids:
-        archive_cache.sweep_folder(storage.archive_folder(job_id),reference=True)
+    return sum(archive_cache.sweep_folder(storage.archive_folder(job_id),tools=True) for job_id in ids)

@@ -41,11 +41,14 @@ def account_detail(owner,offset=0,limit=25):
           (owner,limit,offset)).fetchall()
         from ..storage import admission
         user['quota']=admission.account_budget(db,owner)
+        tool_groups=db.execute("SELECT category,"+SUMS+""" FROM storage_accounted_files
+          WHERE owner_id=%s AND scope='temporary' AND starts_with(category,'tool_') GROUP BY category ORDER BY category""",(owner,)).fetchall()
         sampled=db.execute("SELECT sampled_at FROM storage_accounting_state").fetchone()["sampled_at"]
     index={b["batch_id"]:dict(b,categories={}) for b in batches}
     for row in rows:
         index[row["batch_id"]]["categories"][row["category"]]={k:row[k] for k in counter()}
     return {"account":user,"categories":{r["category"]:{k:r[k] for k in counter()} for r in groups},
+            "tool_temporary":{r["category"]:{k:r[k] for k in counter()} for r in tool_groups},
             "batches":list(index.values()),"total":total,"offset":offset,"limit":limit,
             "sampled_at":sampled.isoformat() if sampled else None,
             "basis":"live_registry_rows_global_inode_attribution"}
@@ -54,15 +57,16 @@ def operational():
     with connect() as db:
         active=db.execute("""SELECT w.seq,w.kind,w.state,w.fo_run_id,
           coalesce(w.media_batch_id,j.batch_id)::text AS batch_id,
-          b.display_name,w.started_at
+          coalesce(b.display_name,t.name) AS display_name,w.started_at
           FROM work_queue w LEFT JOIN jobs j ON j.id=w.fo_run_id
           LEFT JOIN batches b ON b.id=coalesce(w.media_batch_id,j.batch_id)
+          LEFT JOIN tool_jobs t ON t.id=w.tool_job_id
           WHERE w.state='running' ORDER BY w.seq LIMIT 100""").fetchall()
         # Ready ZIP expiry is based on the publication mtime, not last access.
         archives=db.execute("""SELECT category,count(*) AS files,
           min(mtime_ns) AS oldest_mtime_ns,
           count(*) FILTER(WHERE mtime_ns<=extract(epoch FROM now())*1000000000-%s*1000000000::numeric) AS expired
-          FROM storage_files WHERE category IN ('zip_results','zip_construction','zip_references')
+          FROM storage_files WHERE (category IN ('zip_results','zip_construction','zip_references') OR (category='tool_archive' AND right(path,4)='.zip'))
           AND kind='file' GROUP BY category""",(ARCHIVE_TTL_SECONDS,)).fetchall()
         fo=db.execute("""SELECT min(updated_at+interval '30 days') AS next_eligible_at
           FROM uploads WHERE kind='fo' AND NOT finalized""").fetchone()

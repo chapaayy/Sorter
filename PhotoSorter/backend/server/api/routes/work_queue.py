@@ -26,12 +26,13 @@ def list_work_queue(limit:int=100,offset:int=0,scope:str="active",request:Reques
         "all":""
     }[scope]
     user=current_user(request)
-    owner=owner_filter(user,"queue.view")
-    shared=not user or is_owner(user) or has(user,"queue.shared")
+    can_queue=not user or is_owner(user) or has(user,"queue.view")
+    owner=owner_filter(user,"queue.view") if can_queue else user["id"]
+    shared=can_queue and (not user or is_owner(user) or has(user,"queue.shared"))
     from ...services.tool_jobs import admin as tools_admin
-    clause="((w.tool_job_id IS NOT NULL AND (%s OR t.owner_id=%s)) OR (w.tool_job_id IS NULL AND ((coalesce(j.batch_id,w.media_batch_id) IS NOT NULL AND (%s::bigint IS NULL OR b.owner_id=%s)) OR (%s AND coalesce(j.batch_id,w.media_batch_id) IS NULL))))"
+    clause="((w.tool_job_id IS NOT NULL AND (%s OR t.owner_id=%s)) OR (%s AND w.tool_job_id IS NULL AND ((coalesce(j.batch_id,w.media_batch_id) IS NOT NULL AND (%s::bigint IS NULL OR b.owner_id=%s)) OR (%s AND coalesce(j.batch_id,w.media_batch_id) IS NULL))))"
     where=(" WHERE ("+where.removeprefix(" WHERE ")+") AND "+clause) if where else " WHERE "+clause
-    args=(bool(user and tools_admin(user)),user["id"] if user else None,owner,owner,shared)
+    args=(bool(user and tools_admin(user)),user["id"] if user else None,can_queue,owner,owner,shared)
     direction="ASC" if scope=="active" else "DESC"
     with connect() as db:
         total=db.execute("SELECT count(*) AS n FROM work_queue w LEFT JOIN jobs j ON j.id=w.fo_run_id LEFT JOIN batches b ON b.id=coalesce(j.batch_id,w.media_batch_id) LEFT JOIN tool_jobs t ON t.id=w.tool_job_id"+where,args).fetchone()["n"]
@@ -40,8 +41,8 @@ def list_work_queue(limit:int=100,offset:int=0,scope:str="active",request:Reques
                    d.sam AS deletion_sam,d.reference_id AS deletion_photo_id,w.state,
                    w.created_at,w.started_at,w.finished_at,
                    p.session_id,coalesce(w.media_total_count,p.total_count,(SELECT count(*) FROM tool_files tf WHERE tf.job_id=w.tool_job_id)) AS total_count,
-                   coalesce(w.media_completed_count,p.completed_count) AS completed_count,
-                   coalesce(w.media_failed_count,p.failed_count) AS failed_count,
+                   coalesce(w.media_completed_count,p.completed_count,(SELECT count(*) FROM tool_files tf WHERE tf.job_id=w.tool_job_id AND tf.state='completed')) AS completed_count,
+                   coalesce(w.media_failed_count,p.failed_count,(SELECT count(*) FROM tool_files tf WHERE tf.job_id=w.tool_job_id AND tf.state='failed')) AS failed_count,
                    coalesce(w.media_error,p.error,d.error,t.error) AS error,coalesce(p.stop_requested,t.state='deleting') AS stop_requested,
                    coalesce(j.batch_id,w.media_batch_id) AS batch_id,j.snapshot->>'source' AS fo_source,
                    j.snapshot->'progress' AS fo_progress,j.snapshot->'selected_regions' AS fo_selected_regions,

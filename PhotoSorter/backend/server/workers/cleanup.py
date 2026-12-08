@@ -42,8 +42,6 @@ def run_cycle():
     from ..services.storage_maintenance import run_pending
     run_pending()
     expired=archive_cache.collect()
-    from ..services import tool_cleanup
-    tool_cleanup.sweep_archives()
     scratch=collect_abandoned(APP_STORAGE_ROOT)
     if scratch:logging.info("Removed %s abandoned scratch operations",scratch)
     if expired:logging.info("Removed %s expired ZIP cache files",expired)
