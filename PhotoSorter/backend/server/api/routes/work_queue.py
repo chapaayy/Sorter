@@ -18,7 +18,7 @@ def list_work_queue(limit:int=100,offset:int=0,scope:str="active"):
         "active":""" WHERE (w.state IN ('queued','running','blocked') OR
                  (w.kind='reference_preparation' AND w.state IN ('failed','interrupted')))""",
         "history":""" WHERE w.state IN ('completed','completed_with_errors','stopped') OR
-                 (w.kind IN ('fo_processing','media_preparation','reference_deletion')
+                 (w.kind IN ('fo_processing','media_preparation','reference_deletion','tool_conversion')
                   AND w.state IN ('failed','interrupted'))""",
         "all":""
     }[scope]
@@ -26,7 +26,7 @@ def list_work_queue(limit:int=100,offset:int=0,scope:str="active"):
     with connect() as db:
         total=db.execute("SELECT count(*) AS n FROM work_queue w"+where).fetchone()["n"]
         entries=db.execute("""
-            SELECT w.seq,w.kind,w.fo_run_id,w.reference_job_id,w.media_batch_id,w.reference_deletion_id,
+            SELECT w.seq,w.kind,w.fo_run_id,w.reference_job_id,w.media_batch_id,w.reference_deletion_id,w.tool_job_id,
                    d.sam AS deletion_sam,d.reference_id AS deletion_photo_id,w.state,
                    w.created_at,w.started_at,w.finished_at,
                    p.session_id,coalesce(w.media_total_count,p.total_count) AS total_count,
@@ -36,7 +36,8 @@ def list_work_queue(limit:int=100,offset:int=0,scope:str="active"):
                    coalesce(j.batch_id,w.media_batch_id) AS batch_id,j.snapshot->>'source' AS fo_source,
                    j.snapshot->'progress' AS fo_progress,j.snapshot->'selected_regions' AS fo_selected_regions,
                    w.media_progress_percent,w.media_eta_seconds,w.media_current_file,
-                   b.display_name AS batch_name,b.delete_state AS batch_delete_state,
+                   coalesce(b.display_name,CASE WHEN w.tool_job_id IS NOT NULL THEN 'Перекодирование файлов' END) AS batch_name,
+                   coalesce(b.delete_state,CASE WHEN t.state IN ('deleting','delete_failed') THEN t.state END) AS batch_delete_state,
                    c.progress AS batch_deletion_progress,
                    (SELECT count(*)::integer FROM uploads photos
                      WHERE photos.batch_id=j.batch_id AND photos.kind='fo'
@@ -45,6 +46,7 @@ def list_work_queue(limit:int=100,offset:int=0,scope:str="active"):
             FROM work_queue w LEFT JOIN reference_preparation_jobs p
                  ON p.id=w.reference_job_id
             LEFT JOIN reference_deletion_tasks d ON d.id=w.reference_deletion_id
+            LEFT JOIN tool_jobs t ON t.id=w.tool_job_id
             LEFT JOIN jobs j ON j.id=w.fo_run_id
             LEFT JOIN batches b ON b.id=coalesce(j.batch_id,w.media_batch_id)
             LEFT JOIN cleanup_tasks c ON c.batch_id=b.id

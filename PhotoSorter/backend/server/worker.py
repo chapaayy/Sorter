@@ -48,6 +48,9 @@ def _process_task(item,warm):
                 db.execute("""UPDATE work_queue SET state='failed',finished_at=now()
                     WHERE reference_deletion_id=%s AND state='running'""",(item['id'],))
         return
+    if item['kind']=='tool_conversion':
+        from .services import tools_conversion
+        return tools_conversion.run(item,stopping=lambda:not RUN,cpus=_configure_cpu(item['kind']))
     if item['kind']=='media_preparation':
         cpus=_configure_cpu(item['kind'])
         return media_prepare.run(item,stopping=lambda:not RUN,cpus=cpus)

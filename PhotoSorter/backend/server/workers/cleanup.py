@@ -32,6 +32,9 @@ def run_deletions(stopped):
 
 def run_cycle():
     global NEXT_GC
+    from ..services import tools_conversion
+    try:tools_conversion.maintenance()
+    except Exception:logging.exception('Tools maintenance failure')
     expired=archive_cache.collect()
     if expired:logging.info("Removed %s expired ZIP cache files",expired)
     for batch_id,run_id in auto_processing.schedule_ready():

@@ -18,6 +18,8 @@ def authorize(user, method, path):
         return
     if user["access_role"] == "viewer" and method in ("GET", "HEAD") and VIEWER_READ_ROUTE.fullmatch(path):
         return
+    if user['access_role'] == 'viewer' and (path == '/api/tools/profiles' or path == '/api/tools/conversion' or path.startswith('/api/tools/conversion/')):
+        return
     raise HTTPException(403, "Недостаточно прав")
 
 
