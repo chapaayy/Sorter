@@ -46,6 +46,21 @@ def directory(job_id, create=False):
     return owned_directory(ROOT / str(job_id), ROOT)
 
 
+def pin_existing(root):
+    try:
+        fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    except FileNotFoundError as exc:
+        raise HTTPException(404,'Файлы задания не найдены') from exc
+    try:
+        fcntl.flock(fd,fcntl.LOCK_SH)
+        if not root.is_dir() or os.fstat(fd).st_ino!=root.stat().st_ino:
+            raise HTTPException(404,'Файлы задания не найдены')
+        return archive_cache.DirectoryPin(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def subdir(root, name):
     path = owned_directory(root / name, root)
     path.mkdir(exist_ok=True)
@@ -89,6 +104,8 @@ def file_row(db, job_id, file_id):
 def public_job(db, row, detail=False):
     result = dict(row)
     result.pop('expire_only',None)
+    owner=db.execute('SELECT username FROM users WHERE id=%s',(row['owner_id'],)).fetchone()
+    result['owner_name']=owner['username'] if owner else None
     result['files_count'],result['output_bytes'],result['failed_count'],result['completed_count'] = db.execute("""
         SELECT count(*) AS n,coalesce(sum(output_size),0) AS bytes,
           count(*) FILTER(WHERE error IS NOT NULL) AS failed,
@@ -143,11 +160,12 @@ def create_job(user, job_id, profile, manifest):
         count=db.execute("SELECT count(*) AS n FROM tool_jobs WHERE owner_id=%s AND state IN ('uploading','queued','running')",(user['id'],)).fetchone()['n']
         if count>=5:
             raise HTTPException(429,'Слишком много активных заданий')
-        disk_guard.check_admission(obligations(db)+sum(f['size']+max(f['size'],MARGIN) for f in manifest))
+        disk_guard.check_admission(obligations(db)+sum(f['size']+max(f['size'],MARGIN) for f in manifest),include_tools=False)
         db.execute('INSERT INTO tool_jobs(id,owner_id,profile) VALUES (%s,%s,%s)',(job_id,user['id'],Jsonb(profile)))
         for f,name in zip(manifest,names):
             db.execute('INSERT INTO tool_files(id,job_id,filename,output_name,kind,size) VALUES (%s,%s,%s,%s,%s,%s)',
                        (f['id'],job_id,f['filename'],name,f['kind'],f['size']))
+        directory(job_id,True)
         return public_job(db,get_job(db,job_id),True)
 
 
@@ -157,8 +175,8 @@ def upload_lock(job_id, file_id, user):
     with connect() as db:
         get_job(db,job_id,user)
         file_row(db,job_id,file_id)
-    root=directory(job_id,True)
-    with archive_cache.pin(root):
+    root=directory(job_id)
+    with pin_existing(root):
         locks=subdir(root,'temp')
         lock=owned_file(locks/(str(file_id)+'.lock'),root)
         with os.fdopen(os.open(lock,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600),'a+b') as handle:
@@ -181,7 +199,7 @@ def upload_status(job_id,file_id,user,checksum=False):
         result={'size':row['size'],'offset':n,'finalized':row['finalized']}
         if checksum and n and not row['finalized']:
             with source_path(root,row).open('rb') as stream:
-                result['prefix_sha256']=hashlib.file_digest(stream,'sha256').hexdigest()
+                result['prefix_chunks']=[hashlib.sha256(block).hexdigest() for block in iter(lambda:stream.read(CHUNK),b'')]
         return result
 
 
@@ -196,10 +214,10 @@ def append(job_id,file_id,user,start,chunk):
         n=offset(root,row)
         if start!=n or n+len(chunk)>row['size']:
             raise HTTPException(409,'Смещение загрузки изменилось')
-        disk_guard.check_admission(len(chunk)+MARGIN)
+        disk_guard.check_admission(len(chunk)+MARGIN+obligations(db,job_id),include_tools=False)
         subdir(root,'originals')
         path=source_path(root,row)
-        with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600),'r+b') as stream:
+        with os.fdopen(os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600),'r+b') as stream:
             stream.seek(n)
             stream.write(chunk)
             stream.flush()
@@ -241,6 +259,7 @@ def finish_upload(job_id,file_id,user):
 
 def retry(job_id,user):
     with connect() as db:
+        db.execute('SELECT pg_advisory_xact_lock(%s)',(ADMISSION_LOCK,))
         db.execute('SELECT pg_advisory_xact_lock(%s)',(work_queue.LOCK,))
         row=get_job(db,job_id,user,True)
         if row['state'] not in TERMINAL or not row['expires_at'] or row['expires_at']<=db.execute('SELECT now() AS n').fetchone()['n']:
@@ -250,7 +269,8 @@ def retry(job_id,user):
             raise HTTPException(409,'Нет файлов для повтора')
         if db.execute("SELECT count(*) AS n FROM work_queue WHERE state='queued'").fetchone()['n']>=work_queue.MAX_WAITING:
             raise HTTPException(429,'Очередь заполнена')
-        disk_guard.check_admission(obligations(db)+MARGIN)
+        needed=db.execute('SELECT coalesce(sum(greatest(size,%s)),0) AS n FROM tool_files WHERE job_id=%s AND output_size IS NULL',(MARGIN,job_id)).fetchone()['n']
+        disk_guard.check_admission(obligations(db)+needed,include_tools=False)
         db.execute("UPDATE tool_files SET error=NULL WHERE job_id=%s AND output_size IS NULL",(job_id,))
         db.execute("""INSERT INTO work_queue(kind,tool_job_id,media_total_count,media_completed_count,media_failed_count)
             SELECT 'tool_conversion',%s,count(*),count(*) FILTER(WHERE output_size IS NOT NULL),0 FROM tool_files WHERE job_id=%s""",(job_id,job_id))
@@ -259,16 +279,25 @@ def retry(job_id,user):
 
 def request_delete(job_id,user):
     with connect() as db:
+        db.execute('SELECT pg_advisory_xact_lock(%s)',(ADMISSION_LOCK,))
         db.execute('SELECT pg_advisory_xact_lock(%s)',(work_queue.LOCK,))
-        get_job(db,job_id,user,True)
+        row=db.execute('SELECT * FROM tool_jobs WHERE id=%s FOR UPDATE',(job_id,)).fetchone()
+        if row is None:
+            db.execute("INSERT INTO tool_jobs(id,owner_id,profile,state) VALUES (%s,%s,'{}','deleted')",(job_id,user['id']))
+            return
+        if not is_owner(user) and row['owner_id']!=user['id']:
+            raise HTTPException(404,'Задание не найдено')
+        if row['state']=='deleted':
+            return
         db.execute("UPDATE tool_jobs SET state='deleting',expire_only=false,error=NULL,updated_at=now() WHERE id=%s",(job_id,))
         db.execute("UPDATE work_queue SET state='stopped',finished_at=now() WHERE tool_job_id=%s AND state='queued'",(job_id,))
 
 
 def run(item, *, stopping, cpus):
     ident,seq=item['id'],item['seq']
-    root=directory(ident,True)
+    root=directory(ident)
     last_check=0.0
+    reserved_other=0
     cancelled=False
     def stop():
         nonlocal last_check,cancelled
@@ -281,16 +310,17 @@ def run(item, *, stopping, cpus):
                 row=get_job(db,ident)
                 cancelled=row['state']!='running'
             total,free=disk_guard.stat(root)
-            if free<disk_guard.reserve(total)+32*1024**2:
+            if free<disk_guard.reserve(total)+MARGIN+reserved_other:
                 raise HTTPException(507,'Недостаточно места для обработки')
         return cancelled
     interrupted=False
     fatal=None
     try:
-        with archive_cache.pin(root):
+        with pin_existing(root):
             with connect() as db:
                 job=get_job(db,ident)
                 rows=files(db,ident)
+                reserved_other=obligations(db,ident)
             photo,video=profile_objects(job['profile'])
             subdir(root,'converted')
             subdir(root,'temp')
@@ -320,7 +350,7 @@ def run(item, *, stopping, cpus):
                 try:
                     if not source.is_file() or source.stat().st_size!=row['size']:
                         raise ValueError('Исходный файл повреждён')
-                    disk_guard.check_admission(max(MARGIN,row['size']))
+                    disk_guard.check_admission(max(MARGIN,row['size'])+reserved_other,include_tools=False)
                     if row['kind']=='video':
                         meta=probe(source)
                         last=0.0
@@ -402,7 +432,7 @@ def download(job_id,user,file_id=None):
     root=directory(job_id)
     if not root.is_dir():
         raise HTTPException(404,'Файлы не найдены')
-    pin=archive_cache.pin(root)
+    pin=pin_existing(root)
     try:
         with connect() as db:
             readable(get_job(db,job_id,user))

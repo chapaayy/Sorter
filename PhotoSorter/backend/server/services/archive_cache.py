@@ -49,7 +49,7 @@ def build_space(root,needed):
     try:
         fcntl.flock(fd,fcntl.LOCK_EX)
         total,available=disk_guard.stat(root)
-        if available-needed<disk_guard.reserve(total):
+        if available-needed-disk_guard.tool_commitments()<disk_guard.reserve(total):
             raise HTTPException(507,"Недостаточно места для временного ZIP")
         yield
     finally:
