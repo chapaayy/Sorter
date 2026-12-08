@@ -18,7 +18,8 @@ const deletion=useDeletionStore()
 const removal=computed(()=>deletionProgress(props.task.batch_delete_state,props.task.batch_deletion_progress,
   !!props.task.batch_id&&deletion.pending(props.task.batch_id)))
 const preparing=computed(()=>isPrep(props.task))
-const media=computed(()=>props.task.kind==='media_preparation')
+const tool=computed(()=>props.task.kind==='tool_conversion')
+const media=computed(()=>props.task.kind==='media_preparation'||tool.value)
 const removingRef=computed(()=>props.task.kind==='reference_deletion')
 const canStop=computed(()=>!media.value&&!removingRef.value&&
   (props.task.state==='running'||props.task.state==='queued'))
@@ -88,11 +89,11 @@ const count=computed(()=>preparing.value||media.value?props.task.total_count:pro
   :time-detail="removal.deleting||removal.failed?undefined:time.detail"
   :active="task.state==='running'&&!removal.deleting&&!removal.failed">
   <template #meta>
-    <span>{{preparing||removingRef?'Образцы':media?task.batch_name:'ФО'}}</span>
+    <span>{{preparing||removingRef?'Образцы':tool?'Инструменты':media?task.batch_name:'ФО'}}</span>
     <span v-if="count!=null">{{count}} {{media?"файлов":"фото"}}</span>
     <span v-if="task.kind==='fo_processing'">{{task.fo_selected_regions?.length?
       'Регионы: '+task.fo_selected_regions.join(', '):'Все регионы'}}</span>
-    <span v-if="preparing&&task.failed_count">Ошибок: {{task.failed_count}}</span>
+    <span v-if="(preparing||media)&&task.failed_count">Ошибок: {{task.failed_count}}</span>
     <span v-if="task.state!=='queued'&&task.state!=='running'">{{date(task.created_at)}}</span>
   </template>
   <template #actions>
@@ -101,12 +102,14 @@ const count=computed(()=>preparing.value||media.value?props.task.total_count:pro
       title="Остановить задачу" @click="emit('action',task,'stop')">■</button>
     <button v-if="preparing" type="button" class="task-card-action"
       @click="emit('details',task)">Подробности</button>
+    <RouterLink v-else-if="tool&&task.tool_job_id" :to="'/tools/conversion/'+task.tool_job_id" class="task-card-action">Открыть задание</RouterLink>
     <RouterLink v-else-if="media&&task.batch_id" :to="'/fo/'+task.batch_id" class="task-card-action">Открыть ФО</RouterLink>
     <RouterLink v-else-if="task.fo_run_id" :to="'/queue/runs/'+task.fo_run_id"
       class="task-card-action">Обработка</RouterLink>
   </template>
   <template #menu>
     <button v-if="preparing" type="button" @click="emit('details',task)">Открыть подробности</button>
+    <RouterLink v-else-if="tool&&task.tool_job_id" :to="'/tools/conversion/'+task.tool_job_id" class="task-card-action">Открыть задание</RouterLink>
     <RouterLink v-else-if="media&&task.batch_id" :to="'/fo/'+task.batch_id" class="task-card-action">Открыть ФО</RouterLink>
     <RouterLink v-else-if="task.fo_run_id" :to="'/queue/runs/'+task.fo_run_id">Ход обработки</RouterLink>
     <button v-if="hasBlockingFailure(task)" type="button" :disabled="busy"

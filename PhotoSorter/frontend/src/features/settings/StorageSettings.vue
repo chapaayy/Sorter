@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import LoadingSkeleton from '../../components/ui/LoadingSkeleton.vue'
 import {computed,onMounted,ref} from 'vue'
+import {toolsApi} from '../../api/tools'
 import {batchApi} from '../../api/batches'
 import {systemApi} from '../../api/system'
 import {useNoticeStore} from '../../stores/notice'
@@ -12,11 +13,15 @@ import UiSelect from '../../components/ui/UiSelect.vue'
 import ConfirmDialog from '../../components/ui/ConfirmDialog.vue'
 
 const notice=useNoticeStore()
+const toolHours=ref<number|null>(null),savingTools=ref(false)
+async function loadTools(){try{toolHours.value=(await toolsApi.retention()).hours}catch(e){error.value=errorText(e)}}
+async function saveTools(){if(toolHours.value===null)return;savingTools.value=true;try{toolHours.value=(await toolsApi.saveRetention(toolHours.value)).hours;notice.add('Срок хранения инструментов сохранён','ok')}catch(e){error.value=errorText(e)}finally{savingTools.value=false}}
 const usageLoading=ref(true),retentionLoading=ref(true)
 const usage=ref<StorageUsage|null>(null),batches=ref<Batch[]>([]),busy=ref(false),
   cleanConfirm=ref(false),error=ref(''),savingRetention=ref(false),retentionPrefs=ref<RetentionPreference|null>(null)
 const breakdown=ref<StorageBreakdown|null>(null),scanning=ref(false),scanError=ref('')
 const breakdownLabels:Record<string,string>={
+  tools_originals:'Оригиналы инструментов',tools_converted:'Перекодированные файлы инструментов',tools_temp:'Временные данные инструментов',tools_archives:'ZIP инструментов',
   originals:'Оригиналы ФО',normalized:'Перекодированные ФО (.normalized)',
   results_files:'Готовые файлы результатов',results_zip:'ZIP готовых результатов',
   results_temporary:'Временные файлы результатов',reference_objects:'Хранилище объектов образцов',
@@ -40,14 +45,14 @@ const due=computed(()=>batches.value.filter(b=>b.delete_state==='active'&&b.dele
   .sort((a,b)=>(a.delete_after_at||'').localeCompare(b.delete_after_at||'')))
 const labels:Record<string,string>={photos:'Оригиналы ФО',results:'Готовые результаты',
   references:'Образцы',thumbnails:'Миниатюры',reference_cache:'Кэш MegaLoc',
-  models:'Модели',logs:'Журналы',runs:'Состояния запусков',incoming:'Временные загрузки',other:'Прочее'}
+  models:'Модели',logs:'Журналы',runs:'Состояния запусков',incoming:'Временные загрузки',tools:'Временные файлы инструментов',other:'Прочее'}
 async function refresh(){
   try{
     const [u,b]=await Promise.all([systemApi.usage(),batchApi.list(200)])
     usage.value=u;batches.value=b.batches;error.value=''
   }catch(e){error.value=errorText(e)}finally{usageLoading.value=false}
 }
-onMounted(()=>{void refresh();void loadRetention()})
+onMounted(()=>{void refresh();void loadRetention();void loadTools()})
 usePolling(refresh,20000)
 async function loadRetention(){
   try{retentionPrefs.value=await systemApi.retention()}
@@ -206,6 +211,10 @@ async function cleanup(){
       <UiButton small :loading="busy" @click="extend(batch.batch_id)">Продлить</UiButton>
     </div>
     <p v-if="!usageLoading&&!due.length&&usage" class="meta">Пока нет партий с назначенным сроком удаления.</p>
+  </section>
+  <section class="panel stack">
+    <div class="row between wrap"><div><h2>Инструменты</h2><p class="meta">Срок хранения после завершения задания. ZIP удаляется отдельно через час.</p></div><UiButton :loading="savingTools" :disabled="toolHours===null" @click="saveTools">Сохранить</UiButton></div>
+    <label class="field">Срок хранения, часы<input v-model.number="toolHours" type="number" min="1" max="720"/></label>
   </section>
   <section class="panel stack">
     <div class="row between wrap">

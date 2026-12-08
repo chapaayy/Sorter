@@ -31,23 +31,23 @@ async function save(){
  <div v-if="error" class="alert error" role="alert">{{error}}</div>
  <section v-if="data" class="panel stack gap24" aria-label="Распределение CPU">
   <div class="row between wrap">
-   <div><h2>Производительность</h2><p class="meta">{{data.total_cpus}} доступных vCPU · единая очередь MegaLoc</p></div>
+   <div><h2>Производительность</h2><p class="meta">{{data.total_cpus}} доступных vCPU · единая очередь обработки</p></div>
    <UiButton small :loading="busy" @click="save">Сохранить</UiButton>
   </div>
-  <div class="cpu-budget-track" role="img" :aria-label="'Модель '+model+' CPU, системный резерв '+system+' CPU'">
+  <div class="cpu-budget-track" role="img" :aria-label="'Обработка '+model+' CPU, системный резерв '+system+' CPU'">
    <span class="cpu-budget-model" :style="{width:percent+'%'}"/><span class="cpu-budget-system" :style="{width:(100-percent)+'%'}"/>
   </div>
   <div class="grid2">
-   <label class="field"><strong>Модель · {{model}} CPU</strong>
-    <span class="meta">Группировка и сопоставление ФО или подготовка Образцов — по очереди</span>
-    <input v-model.number="model" type="range" min="1" :max="data.max_model_cpus" step="1" aria-label="CPU модели"/>
+   <label class="field"><strong>Обработка · {{model}} CPU</strong>
+    <span class="meta">Сортировка ФО, подготовка образцов и перекодирование — по очереди</span>
+    <input v-model.number="model" type="range" min="1" :max="data.max_model_cpus" step="1" aria-label="CPU обработки"/>
    </label>
    <label class="field"><strong>Система · {{system}} CPU</strong>
-    <span class="meta">Резерв свободных от модели ядер для сайта, базы, миниатюр и очистки</span>
+    <span class="meta">Резерв свободных от обработки ядер для сайта, базы, миниатюр и очистки</span>
     <input v-model.number="system" type="range" :min="data.total_cpus-data.max_model_cpus" :max="data.total_cpus-1" step="1" aria-label="Резерв CPU системы"/>
    </label>
   </div>
-  <p class="meta">Модель ограничивается количеством потоков и набором допустимых CPU при начале следующего задания. Система не запирается в резерве: при свободной модели другие службы могут использовать все доступные ядра.</p>
+  <p class="meta">Обработка ограничивается количеством потоков и набором допустимых CPU при начале следующего задания. Система не запирается в резерве: при свободной обработке другие службы могут использовать все доступные ядра.</p>
  </section>
  <LoadingSkeleton v-else-if="!error" class="panel" variant="lines" label="Загружаем настройки производительности"/>
  <section class="panel stack">
