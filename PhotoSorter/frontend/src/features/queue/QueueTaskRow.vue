@@ -21,7 +21,7 @@ const preparing=computed(()=>isPrep(props.task))
 const tool=computed(()=>props.task.kind==='tool_conversion')
 const media=computed(()=>props.task.kind==='media_preparation'||tool.value)
 const removingRef=computed(()=>props.task.kind==='reference_deletion')
-const canStop=computed(()=>!media.value&&!removingRef.value&&
+const canStop=computed(()=>(!media.value||tool.value)&&!removingRef.value&&
   (props.task.state==='running'||props.task.state==='queued'))
 const progress=computed<number|null>(()=>{
   if(removal.value.deleting||removal.value.failed)return removal.value.percent
@@ -117,7 +117,7 @@ const count=computed(()=>preparing.value||media.value?props.task.total_count:pro
     <button v-if="preparing&&hasBlockingFailure(task)" type="button" class="is-danger"
       :disabled="busy" @click="emit('action',task,'skip')">Пропустить обновление</button>
     <button v-if="task.state==='queued'&&canStop" type="button" class="is-danger"
-      :disabled="busy" @click="emit('action',task,preparing?'skip':'stop')">Убрать из очереди</button>
+      :disabled="busy" @click="emit('action',task,preparing?'skip':'stop')">{{tool?'Отменить задание':'Убрать из очереди'}}</button>
   </template>
 </CompactTaskCard>
 </template>

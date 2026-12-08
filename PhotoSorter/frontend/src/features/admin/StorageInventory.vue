@@ -10,6 +10,7 @@ const page=ref<StorageInventoryPage|null>(null)
 const scanning=ref(false),loading=ref(false),error=ref('')
 const category=ref(''),search=ref(''),appliedSearch=ref('')
 const categoryNames:Record<string,string>={
+  tools_originals:'Оригиналы инструментов',tools_converted:'Перекодированные файлы инструментов',tools_temp:'Временные данные инструментов',tools_archives:'ZIP инструментов',
   originals:'Оригиналы ФО',normalized:'Перекодированные ФО',
   results_files:'Результаты',results_zip:'ZIP результатов',
   results_temporary:'Временные результаты',reference_objects:'Объекты образцов',
@@ -106,7 +107,7 @@ function applyFilters(){
           </select>
         </label>
         <label class="field">
-          Поиск по пути или ФО
+          Поиск по пути, ФО или аккаунту
           <input v-model="search" type="search" placeholder="Например: SAM 0004 или .tmp"
             aria-label="Поиск файлов" @keyup.enter="applyFilters"/>
         </label>
@@ -124,7 +125,7 @@ function applyFilters(){
             <span>Размер: {{bytes(item.logical_bytes)}}</span>
             <span v-if="item.hardlink">Hardlink: без повторного места</span>
             <span v-else-if="item.links>1">Физических ссылок: {{item.links}}</span>
-            <span v-if="item.owner_name">ФО: {{item.owner_name}}</span>
+            <span v-if="item.owner_name">{{item.owner_kind==='tool_job'?'Аккаунт':'ФО'}}: {{item.owner_name}}</span>
             <span v-else-if="item.owner_id">Связь: {{item.owner_kind}} / {{item.owner_id}}</span>
           </div>
         </div>

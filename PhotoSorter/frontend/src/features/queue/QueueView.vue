@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed,onMounted,ref} from 'vue'
 import {useRoute} from 'vue-router'
+import {toolsApi} from '../../api/tools'
 import {workQueueApi} from '../../api/workQueue'
 import {runApi} from '../../api/runs'
 import {usePolling} from '../../composables/usePolling'
@@ -25,7 +26,7 @@ const detail=ref<string|null>(null)
 const confirm=ref<{task:QueueTask;action:'stop'|'retry'|'skip'}|null>(null)
 const active=computed(()=>[...tasks.value].sort((a,b)=>a.seq-b.seq))
 const filteredHistory=computed(()=>history.value.filter(item=>(
-  (item.batch_name||'')+' '+item.seq+' '+(item.kind==='reference_preparation'?'образцы':item.kind==='media_preparation'?'перекодирование файлов':'фотографии')
+  (item.batch_name||'')+' '+item.seq+' '+(item.kind==='reference_preparation'?'образцы':(item.kind==='media_preparation'||item.kind==='tool_conversion')?'перекодирование файлов':'фотографии')
 ).toLowerCase().includes(search.value.toLowerCase())))
 const blocking=computed(()=>active.value.find(hasBlockingFailure))
 const clock=ref(Date.now()),loadingMore=ref(false),initialLoading=ref(true)
@@ -62,10 +63,13 @@ async function moreHistory(){
 async function submit(){
   const target=confirm.value
   if(!target||busy.value)return
-  const key=target.task.reference_job_id||target.task.fo_run_id||''
+  const key=target.task.reference_job_id||target.task.fo_run_id||target.task.tool_job_id||''
   busy.value=key
   try{
-    if(target.task.kind==='fo_processing'){
+    if(target.task.kind==='tool_conversion'){
+      if(target.action!=='stop'||!target.task.tool_job_id)throw new Error('Задание не найдено')
+      await toolsApi.remove(target.task.tool_job_id)
+    }else if(target.task.kind==='fo_processing'){
       if(target.action!=='stop'||!target.task.fo_run_id)throw new Error('Неверное действие для ФО')
       await runApi.stop(target.task.fo_run_id)
     }else{
@@ -84,6 +88,7 @@ async function submit(){
 }
 function message(){
   if(!confirm.value)return ''
+  if(confirm.value.task.kind==='tool_conversion')return 'Задание будет полностью отменено. Все исходные, готовые и временные файлы, включая ZIP, будут удалены.'
   return confirm.value.action==='retry'
     ?'Повторная подготовка сохранит исходное место в очереди. Следующие ФО дождутся результата.'
     :confirm.value.action==='skip'
@@ -107,7 +112,7 @@ function message(){
   <div v-if="active.length" class="stack" aria-label="Текущие задания">
     <QueueTaskRow v-for="(task,index) in active" :key="task.seq"
       :task="task" :position="index+1" :estimate="estimates.get(task.seq)" :starting="index===0&&task.state==='queued'"
-      :busy="busy===task.reference_job_id||busy===task.fo_run_id"
+      :busy="busy===task.reference_job_id||busy===task.fo_run_id||busy===task.tool_job_id"
       @action="(t,action)=>confirm={task:t,action}"
       @details="t=>detail=t.reference_job_id"/>
     <div v-if="activeTotal>active.length" class="meta">
