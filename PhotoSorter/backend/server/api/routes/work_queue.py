@@ -19,7 +19,8 @@ def list_work_queue(limit:int=100,offset:int=0,scope:str="active",request:Reques
         raise HTTPException(422,"Неверная выборка очереди")
     where={
         "active":""" WHERE (w.state IN ('queued','running','blocked') OR
-                 (w.kind='reference_preparation' AND w.state IN ('failed','interrupted')))""",
+                 (w.kind='reference_preparation' AND w.state IN ('failed','interrupted')) OR
+                 (w.kind='tool_conversion' AND t.state IN ('deleting','delete_failed') AND w.seq=(SELECT max(seq) FROM work_queue WHERE tool_job_id=t.id)))""",
         "history":""" WHERE w.state IN ('completed','completed_with_errors','stopped') OR
                  (w.kind IN ('fo_processing','media_preparation','reference_deletion','tool_conversion')
                   AND w.state IN ('failed','interrupted'))""",
@@ -47,7 +48,7 @@ def list_work_queue(limit:int=100,offset:int=0,scope:str="active",request:Reques
                    coalesce(j.batch_id,w.media_batch_id) AS batch_id,j.snapshot->>'source' AS fo_source,
                    j.snapshot->'progress' AS fo_progress,j.snapshot->'selected_regions' AS fo_selected_regions,
                    w.media_progress_percent,w.media_eta_seconds,w.media_current_file,
-                   coalesce(b.owner_id,t.owner_id)::text AS owner_id,coalesce(b.display_name,t.name) AS batch_name,b.delete_state AS batch_delete_state,
+                   coalesce(b.owner_id,t.owner_id)::text AS owner_id,coalesce(b.display_name,t.name) AS batch_name,coalesce(b.delete_state,CASE WHEN t.state IN ('deleting','delete_failed') THEN t.state END) AS batch_delete_state,
                    c.progress AS batch_deletion_progress,
                    (SELECT count(*)::integer FROM uploads photos
                      WHERE photos.batch_id=j.batch_id AND photos.kind='fo'

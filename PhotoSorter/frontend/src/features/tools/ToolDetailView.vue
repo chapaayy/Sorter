@@ -116,7 +116,7 @@ async function remove(){
         <div v-if="job.expires_at&&!expired" class="meta">Хранение до {{date(job.expires_at)}} · осталось {{approxDuration(remaining)}}</div>
         <div class="row wrap">
           <a v-if="available&&completed.length" class="btn primary" :href="toolsApi.download(job.id)">Скачать всё ZIP</a>
-          <UiButton v-if="available&&job.state==='completed_with_errors'&&own&&failed.length" :loading="busy" @click="retry">Повторить неудачные файлы</UiButton>
+          <UiButton v-if="available&&job.state==='completed_with_errors'&&own&&(failed.length||job.error)" :loading="busy" @click="retry">{{failed.length?'Повторить неудачные файлы':'Повторить восстановление'}}</UiButton>
           <UiButton v-if="job.state==='uploading'&&own&&pending.length&&!scheduled" @click="resuming=!resuming">Докачать файлы</UiButton>
           <UiButton v-if="scheduled" @click="upload.showQueue()">Центр загрузок</UiButton>
           <UiButton v-if="job.state!=='deleting'" kind="danger" :disabled="busy" @click="confirm=true">{{activeTool(job.state)?'Отменить':job.state==='delete_failed'?'Повторить удаление':'Удалить'}}</UiButton>

@@ -129,5 +129,8 @@ def collect():
                 removed+=sweep_folder(folder)
             except (OSError,ValueError):continue
     removed+=sweep_folder(managed_prefix(Category.ZIP_REFERENCES),reference=True)
-    from .tool_cleanup import sweep_archives
-    return removed+sweep_archives()
+    from .. import database
+    if database.DB_URL:
+        from .tool_cleanup import sweep_archives
+        removed+=sweep_archives()
+    return removed

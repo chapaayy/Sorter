@@ -50,11 +50,16 @@ def _publish(job_id,row):
         def check_copy(amount):
             if amount>admission.rounded(row['output_limit']):raise ValueError('Превышен лимит копирования')
             with connect() as db:storage.physical_check(db,amount)
-        link_or_copy(source,target,reserve_copy=check_copy)
+        # Even the verified fallback copy stays private until atomic publish.
+        # On restart discard a partial stage, never the original or final file.
+        storage.unlink(stage)
+        _mkdir(stage)
+        link_or_copy(source,stage,reserve_copy=check_copy)
         import os
         from app.storage.filesystem import safe_read
-        with safe_read(storage.ROOT,storage.relative(target)) as stream:os.fsync(stream.fileno())
-        with directory_fd(storage.ROOT,storage.relative(target.parent)) as fd:os.fsync(fd)
+        with safe_read(storage.ROOT,storage.relative(stage)) as stream:os.fsync(stream.fileno())
+        with directory_fd(storage.ROOT,storage.relative(stage.parent)) as fd:os.fsync(fd)
+        atomic_publish(storage.ROOT,storage.relative(stage),storage.relative(target))
     else:
         if storage.size(stage)!=row['output_bytes']:raise ValueError('Размер промежуточного результата не совпадает')
         atomic_publish(storage.ROOT,storage.relative(stage),storage.relative(target))
@@ -80,6 +85,17 @@ def _convert(job,row,cpus,stop,seq,done,total):
         _publish(job_id,row);return
     _require_running(stop)
     if storage.size(source)!=row['declared_size']:raise ValueError('Неверный размер исходного файла')
+    # Validate the durable chunk receipts before passing bytes to any decoder.
+    from app.storage.filesystem import safe_read
+    import hashlib
+    with safe_read(storage.ROOT,storage.relative(source)) as stream:
+        offset=0
+        for digest in row['chunk_hashes']:
+            _require_running(stop)
+            data=stream.read(min(tool_jobs.CHUNK,row['declared_size']-offset))
+            if not data or hashlib.sha256(data).hexdigest()!=digest:raise ValueError('Контрольная сумма исходного файла не совпадает')
+            offset+=len(data)
+        if offset!=row['declared_size'] or stream.read(1):raise ValueError('Неполный журнал загрузки')
     storage.unlink(stage)
     _mkdir(stage)
     if row['media_kind']=='photo':
@@ -128,15 +144,15 @@ def _settle(job_id,seq,*,stopping=False,unexpected=False):
         counts=_counts(db,job_id)
         unfinished=counts['total']-counts['completed']-counts['failed']
         attempts=job['recovery_attempts']+(1 if unexpected else 0)
-        if stopping or (unfinished and attempts<3):
+        if stopping or ((unfinished or unexpected) and attempts<3):
             db.execute("UPDATE tool_jobs SET state='queued',recovery_attempts=%s,eta_seconds=NULL,current_file=NULL,updated_at=now() WHERE id=%s",(attempts,job_id))
             db.execute("UPDATE work_queue SET state='queued',started_at=NULL,finished_at=NULL,media_eta_seconds=NULL WHERE seq=%s",(seq,))
             return
-        if unfinished:
+        if unfinished or unexpected:
             # Keep source/staged data and publication journal for explicit
             # retry, but release the global FIFO instead of blocking it forever.
             db.execute("UPDATE tool_jobs SET error='Не удалось восстановить обработку. Повторите неудачные файлы или удалите задание.' WHERE id=%s",(job_id,))
-        state='completed_with_errors' if counts['failed'] or unfinished else 'completed'
+        state='completed_with_errors' if counts['failed'] or unfinished or unexpected else 'completed'
         db.execute("""UPDATE tool_jobs SET state=%s,progress=100,current_file=NULL,eta_seconds=NULL,finished_at=now(),
             expires_at=now()+make_interval(hours=>(SELECT retention_hours FROM tool_settings)),updated_at=now() WHERE id=%s""",(state,job_id))
         db.execute("""UPDATE work_queue SET state=%s,finished_at=now(),media_progress_percent=100,media_eta_seconds=NULL,media_current_file=NULL,

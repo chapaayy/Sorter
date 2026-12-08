@@ -35,7 +35,7 @@ def missing_keys():
       WHERE f.state='completed' AND t.state IN ('queued','running','completed','completed_with_errors')
       UNION SELECT 'app/temporary/tools/'||t.id::text||'/originals/'||f.id::text||'.'||f.source_ext
       FROM tool_files f JOIN tool_jobs t ON t.id=f.job_id
-      WHERE f.state IN ('ready','failed') AND t.state IN ('uploading','queued','running','completed_with_errors')
+      WHERE (f.state IN ('ready','failed') OR (f.state='uploading' AND f.received>0)) AND t.state IN ('uploading','queued','running','completed_with_errors')
       UNION SELECT r.path FROM storage_result_issues r JOIN jobs j ON j.id=r.run_id
       JOIN batches b ON b.id=j.batch_id WHERE b.delete_state='active' AND r.issue='missing_result_media'
     ), missing AS (

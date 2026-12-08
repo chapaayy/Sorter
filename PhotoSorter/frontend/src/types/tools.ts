@@ -20,7 +20,7 @@ export interface ToolEntry {id:string;file:File}
 export interface ToolUpload {
   kind:'tools';jobId:string;name:string;entries:ToolEntry[];photo:PhotoProfile;video:VideoProfile;resume?:boolean
 }
-export interface ToolReceipt {size:number;offset:number;finalized:boolean;prefix_bytes:number;prefix_sha256:string|null}
+export interface ToolReceipt {size:number;offset:number;finalized:boolean;chunk_hashes:string[]}
 export const TOOL_STATES:Record<ToolState,string>={
   uploading:'Загрузка',queued:'В очереди',running:'Перекодируется',completed:'Готово',
   completed_with_errors:'Готово с ошибками',deleting:'Удаляется',delete_failed:'Ошибка удаления',expired:'Срок хранения истёк'

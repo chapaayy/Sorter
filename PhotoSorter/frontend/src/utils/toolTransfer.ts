@@ -11,13 +11,21 @@ function checkReceipt(status:ToolReceipt,file:File){
   if(status.size!==file.size||!Number.isSafeInteger(status.offset)||status.offset<0||status.offset>file.size)
     throw new Error('Файл или смещение не соответствует манифесту')
 }
-async function checkPrefix(status:ToolReceipt,file:File){
-  if(!status.prefix_bytes)return
-  if(!status.prefix_sha256||!crypto.subtle)throw new Error('Не удалось проверить исходный файл; нужен HTTPS')
-  const data=await file.slice(0,status.prefix_bytes).arrayBuffer()
-  const digest=await crypto.subtle.digest('SHA-256',data)
-  const hex=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')
-  if(hex!==status.prefix_sha256.toLowerCase())throw new Error('Выбран другой исходный файл: '+file.name)
+async function checkPrefix(status:ToolReceipt,file:File,signal:AbortSignal){
+  if(status.finalized)return
+  if(!status.offset)return
+  if(!crypto.subtle||status.chunk_hashes.length!==Math.ceil(status.offset/UPLOAD_CHUNK_BYTES))
+    throw new Error('Не удалось проверить исходный файл; нужен HTTPS и полный журнал частей')
+  let offset=0
+  for(const expected of status.chunk_hashes){
+    if(signal.aborted)throw new DOMException('Загрузка остановлена','AbortError')
+    const data=await file.slice(offset,Math.min(offset+UPLOAD_CHUNK_BYTES,status.offset)).arrayBuffer()
+    const digest=await crypto.subtle.digest('SHA-256',data)
+    const hex=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')
+    if(hex!==expected)throw new Error('Выбран другой исходный файл: '+file.name)
+    offset+=data.byteLength
+  }
+  if(offset!==status.offset)throw new Error('Неполный журнал частей')
 }
 export function createToolTransfer(source:ToolUpload){
   return async ({signal,parallel,report,setBatch}:UploadContext):Promise<UploadResult>=>{
@@ -44,7 +52,7 @@ export function createToolTransfer(source:ToolUpload){
         })
         let status=await send(()=>toolsApi.receipt(jobId,entry.id,signal))
         checkReceipt(status,file)
-        if(!status.finalized)await checkPrefix(status,file)
+        if(!status.finalized)await checkPrefix(status,file,signal)
         let offset=status.offset
         amounts[i]=status.finalized?file.size:offset;publish()
         while(!status.finalized&&offset<file.size){
@@ -57,7 +65,7 @@ export function createToolTransfer(source:ToolUpload){
             status=await send(()=>toolsApi.receipt(jobId,entry.id,signal))
             checkReceipt(status,file)
             if(!status.finalized&&status.offset<=offset)throw e
-            await checkPrefix(status,file)
+            await checkPrefix(status,file,signal)
             offset=status.offset
           }
           amounts[i]=status.finalized?file.size:offset;publish()

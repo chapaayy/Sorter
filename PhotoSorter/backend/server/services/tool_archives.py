@@ -53,7 +53,7 @@ def download(user,job_id,file_id=None):
             fcntl.flock(handle.fileno(),fcntl.LOCK_EX)
             if not archive_cache.fresh(target) or not zipfile.is_zipfile(owned_file(target,folder)):
                 needed=total+1024**2+sum(2*len(n.encode('utf8'))+512 for _,n in selected)
-                with archive_cache.build_space(storage.ROOT,needed,kind='tool_archive') as lease:
+                with archive_cache.build_space(storage.ROOT,needed,kind='tool_archive',work=target.with_suffix('.reservation')) as lease:
                     archives._build(target,selected,total,None,None,storage.folder(job_id),lease=lease)
             # Lock inode also belongs to registry, even for cached ZIP hits.
             with connect() as db:storage.sync(db,target,lock)

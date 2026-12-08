@@ -7,7 +7,7 @@ import uuid
 from pathlib import PurePath
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
-from app.storage.filesystem import parent_fd, safe_read
+from app.storage.filesystem import parent_fd
 from ..database import connect
 from ..db.repositories import work_queue
 from ..media.tool_conversion import PhotoProfile,VideoProfile,conversion_capabilities
@@ -134,7 +134,7 @@ def create(user,job_id,title,items,photo,video):
 def detail(db,job):
     files=db.execute('SELECT id,ordinal,name,source_ext,output_name,target_ext,media_kind,declared_size,received,output_bytes,state,action,error FROM tool_files WHERE job_id=%s ORDER BY ordinal',(job['id'],)).fetchall()
     position=db.execute("SELECT queue_position FROM ("+work_queue.QUEUE_ORDER_SQL+") q JOIN work_queue w ON w.seq=q.seq WHERE w.tool_job_id=%s",(job['id'],)).fetchone()
-    return {**job,'files':files,'queue_position':position['queue_position'] if position else None}
+    return {**job,'owner_id':str(job['owner_id']),'files':files,'queue_position':position['queue_position'] if position else None}
 
 def listing(user,limit,offset):
     with connect() as db:
@@ -150,7 +150,7 @@ def listing(user,limit,offset):
             (SELECT coalesce(sum(declared_size),0) FROM tool_files f WHERE f.job_id=t.id) AS declared_bytes,
             (SELECT q.queue_position FROM ("""+work_queue.QUEUE_ORDER_SQL+""") q JOIN work_queue w ON w.seq=q.seq WHERE w.tool_job_id=t.id) AS queue_position
             FROM tool_jobs t JOIN users u ON u.id=t.owner_id"""+where+' ORDER BY t.created_at DESC,t.id LIMIT %s OFFSET %s',(*args,limit,offset)).fetchall()
-        return {'jobs':rows,'total':total}
+        return {'jobs':[{**row,'owner_id':str(row['owner_id'])} for row in rows],'total':total}
 
 def file_row(db,job_id,file_id,*,lock=False):
     row=db.execute('SELECT * FROM tool_files WHERE job_id=%s AND id=%s'+(' FOR UPDATE' if lock else ''),(job_id,file_id)).fetchone()
@@ -162,16 +162,8 @@ def transfer_status(user,job_id,file_id):
         job=access(db,user,job_id,lock=True)
         row=file_row(db,job_id,file_id)
         if job['state'] not in ACTIVE and job['state'] not in FINAL:raise HTTPException(409,'Задание недоступно')
-        prefix=0;digest=None
-        if row['state']=='uploading' and row['received']:
-            with storage.pin(job_id):
-                source,_,_=storage.paths(job_id,row)
-                with safe_read(storage.ROOT,storage.relative(source)) as stream:
-                    prefix=min(row['received'],MIB)
-                    data=stream.read(prefix)
-                    if len(data)!=prefix:raise HTTPException(409,'Переданная часть повреждена')
-                    digest=hashlib.sha256(data).hexdigest()
-        return {'size':row['declared_size'],'offset':row['received'],'finalized':row['state']!='uploading','prefix_bytes':prefix,'prefix_sha256':digest}
+        return {'size':row['declared_size'],'offset':row['received'],'finalized':row['state']!='uploading',
+            'chunk_hashes':row['chunk_hashes'] if row['state']=='uploading' else []}
 
 def append(user,job_id,file_id,offset,data):
     if not 0<len(data)<=CHUNK:raise HTTPException(413,'Неверный размер части')
@@ -180,7 +172,7 @@ def append(user,job_id,file_id,offset,data):
         job=access(db,user,job_id,lock=True,own=True)
         if job['state']!='uploading':raise HTTPException(409,'Загрузка закрыта')
         row=file_row(db,job_id,file_id,lock=True)
-        if row['state']!='uploading' or row['received']!=offset or offset+len(data)>row['declared_size']:
+        if row['state']!='uploading' or row['received']!=offset or offset%CHUNK or len(data)!=min(CHUNK,row['declared_size']-offset):
             raise HTTPException(409,'Смещение не совпадает с подтверждённым')
         source,_,_=storage.paths(job_id,row)
         with storage.pin(job_id),parent_fd(storage.ROOT,storage.relative(source),create=True) as (parent,leaf):
@@ -194,7 +186,7 @@ def append(user,job_id,file_id,offset,data):
                 from .disk_guard import check_accepted_chunk
                 check_accepted_chunk(out.fileno(),offset+len(data))
                 out.seek(offset);out.write(data);out.flush();os.fsync(out.fileno());os.fsync(parent)
-            db.execute("UPDATE tool_files SET received=%s WHERE id=%s",(offset+len(data),file_id))
+            db.execute("UPDATE tool_files SET received=%s,chunk_hashes=chunk_hashes||%s WHERE id=%s",(offset+len(data),Jsonb([hashlib.sha256(data).hexdigest()]),file_id))
             db.execute("UPDATE tool_jobs SET updated_at=now() WHERE id=%s",(job_id,))
             storage.sync(db,source)
         return {'offset':offset+len(data)}
@@ -230,7 +222,7 @@ def retry(user,job_id):
             raise HTTPException(409,'Повторная обработка недоступна')
         check_active_limit(db,job['owner_id'])
         rows=db.execute("SELECT * FROM tool_files WHERE job_id=%s AND state IN ('failed','ready','publishing')",(job_id,)).fetchall()
-        if not rows:raise HTTPException(409,'Нет файлов с ошибками')
+        if not rows and not job['error']:raise HTTPException(409,'Нет файлов с ошибками')
         with storage.pin(job_id):
             for row in rows:
                 if storage.size(storage.paths(job_id,row)[0])!=row['declared_size']:raise HTTPException(409,'Исходный файл недоступен')

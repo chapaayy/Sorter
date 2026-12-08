@@ -24,6 +24,12 @@ def _delete(job_id):
         if db.execute("SELECT 1 FROM work_queue WHERE tool_job_id=%s AND state='running'",(job_id,)).fetchone():return
         with storage.exclusive(job_id) as available:
             if not available:return
+            # A crashed ZIP builder can leave a durable reservation. The
+            # existing storage recovery must reconcile and release it first.
+            from ..storage.registry import key_for
+            prefix=key_for(storage.folder(job_id))+'/'
+            if db.execute("""SELECT 1 FROM storage_reservations WHERE
+                starts_with(work_key,%s) OR EXISTS(SELECT 1 FROM unnest(publish_keys) AS p(path) WHERE starts_with(p.path,%s)) LIMIT 1""",(prefix,prefix)).fetchone():return
             storage.remove_tree(db,job_id)
             if job['expire_only']:
                 db.execute("UPDATE tool_jobs SET state='expired',current_file=NULL,eta_seconds=NULL,error=NULL,updated_at=now() WHERE id=%s",(job_id,))
