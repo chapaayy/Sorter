@@ -18,12 +18,13 @@ export const useSessionStore=defineStore('session',()=>{
     if(first==='/fo')return can('photos.view')
     if(first==='/results')return canResults.value
     if(first==='/references')return can('references.view')
-    if(first==='/queue')return can('queue.view')
+    if(first==='/tools')return !!user.value
+    if(first==='/queue')return path==='/queue'?!!user.value:can('queue.detail')
     if(first==='/logs')return can('logs.view')
     if(first==='/admin')return [...accountSections,...systemSections,'storage.view','storage.limits','storage.maintenance'].some(k=>can(k))
     return false
   }
-  const home=computed(()=>['/fo','/results','/references','/queue','/logs','/admin','/profile'].find(canPath)||'/profile')
+  const home=computed(()=>['/fo','/results','/references','/tools','/queue','/logs','/admin','/profile'].find(canPath)||'/profile')
   async function refreshPermissions(){
     const previous=user.value
     if(!previous||isOwner.value)return

@@ -13,6 +13,7 @@ const links=[
   {to:'/references',label:'Образцы',icon:'references'},
   {to:'/queue',label:'Очередь',icon:'queue'},
   {to:'/results',label:'Результаты',icon:'results'},
+  {to:'/tools',label:'Инструменты',icon:'tools'},
   {to:'/logs',label:'Логи',icon:'logs'},
   {to:'/admin',label:'Администрирование',icon:'users'},
   {to:'/settings',label:'Настройки',icon:'settings'}
@@ -79,6 +80,6 @@ const title=()=>links.find(link=>route.path.startsWith(link.to))?.label||'Фот
       </header>
       <main class="content"><slot/></main>
     </section>
-    <UploadCenter v-if="session.can('photos.create')||session.can('photos.upload')||session.can('references.import')||session.can('references.create')"/>
+    <UploadCenter v-if="session.user"/>
   </div>
 </template>

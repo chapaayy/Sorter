@@ -9,7 +9,7 @@ const props=withDefaults(defineProps<{
   number:string|number
   title:string
   thumbnailUrl?:string|null
-  icon?:'photos'|'references'|'results'
+  icon?:'photos'|'references'|'results'|'tools'
   status:string
   tone?:Tone
   progress?:number|null
