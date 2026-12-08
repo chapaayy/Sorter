@@ -15,13 +15,20 @@ def reserve(total_bytes):
     if configured:return max(0,int(configured))
     return min(12*1024**3,max(256*1024**2,int(total_bytes*.06)))
 
-def tool_commitments():
+def tool_output_allowance(size,kind):
+    return max(2*size,16*1024**2 if kind=='image' else 64*1024**2)
+
+def tool_commitments(db=None,exclude=None):
     from ..database import DB_URL,connect
-    if not DB_URL:return 0
-    with connect() as db:
-        return int(db.execute("""SELECT coalesce(sum((f.size-f.received)+greatest(f.size,268435456)),0) AS n
+    if db is None:
+        if not DB_URL:return 0
+        with connect() as connection:
+            return tool_commitments(connection,exclude)
+    return int(db.execute("""SELECT coalesce(sum((f.size-f.received)+greatest(f.size*2,
+            CASE WHEN f.kind='image' THEN 16777216 ELSE 67108864 END)),0) AS n
             FROM tool_files f JOIN tool_jobs j ON j.id=f.job_id
-            WHERE j.state IN ('uploading','queued','running') AND f.output_size IS NULL""").fetchone()['n'])
+            WHERE j.state IN ('uploading','queued','running') AND f.output_size IS NULL
+            AND (%s::uuid IS NULL OR j.id<>%s::uuid)""",(exclude,exclude)).fetchone()['n'])
 
 def check_admission(bytes_needed,*,include_tools=True):
     DATA_DIR.mkdir(parents=True,exist_ok=True)

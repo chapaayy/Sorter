@@ -77,12 +77,24 @@ async def append(job_id:uuid.UUID,file_id:uuid.UUID,request:Request):
         start=int(request.headers['upload-offset'])
     except (ValueError,KeyError):
         raise HTTPException(422,'Не указано смещение загрузки')
-    chunk=bytearray()
-    async for part in request.stream():
-        if len(chunk)+len(part)>service.CHUNK:
-            raise HTTPException(413,'Слишком большой блок')
-        chunk.extend(part)
-    return await run_in_threadpool(service.append,job_id,file_id,current_user(request),start,chunk)
+    user=current_user(request)
+    def authorize_upload():
+        with connect() as db:
+            job=service.get_job(db,job_id,user)
+            row=service.file_row(db,job_id,file_id)
+            if job['state']!='uploading' or row['finalized']:
+                raise HTTPException(409,'Загрузка завершена или отменена')
+        return service.pin_existing(service.directory(job_id))
+    pin=await run_in_threadpool(authorize_upload)
+    try:
+        chunk=bytearray()
+        async for part in request.stream():
+            if len(chunk)+len(part)>service.CHUNK:
+                raise HTTPException(413,'Слишком большой блок')
+            chunk.extend(part)
+        return await run_in_threadpool(service.append,job_id,file_id,user,start,chunk)
+    finally:
+        pin.close()
 
 @router.post('/conversion/{job_id}/uploads/{file_id}/finish')
 def finish(job_id:uuid.UUID,file_id:uuid.UUID,request:Request):

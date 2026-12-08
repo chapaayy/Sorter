@@ -91,7 +91,7 @@ def run(item, *, stopping, cpus=2):
             try:
                 source = owned_file(Path(row['target_path']), root)
                 usage=shutil.disk_usage(dest)
-                if usage.free-max(64*1024**2,source.stat().st_size)<disk_guard.reserve(usage.total):
+                if usage.free-max(64*1024**2,source.stat().st_size)-disk_guard.tool_commitments()<disk_guard.reserve(usage.total):
                     raise ValueError('Недостаточно места для подготовленной копии')
                 if is_video:duration=encode(source,partial,ext,stop=stop,meta=meta,
                     progress=video_progress,cpus=cpus).duration

@@ -71,6 +71,16 @@ def source_path(root, row):
     return owned_file(root / 'originals' / str(row['id']), root)
 
 
+def upload_part(root,row):
+    return owned_file(root/'temp'/(str(row['id'])+'.upload.part'),root)
+
+
+def receiving_path(root,row):
+    # Recover a crash between atomic publication and the finalized DB commit.
+    original=source_path(root,row)
+    return original if original.exists() else upload_part(root,row)
+
+
 def output_path(root, row):
     return owned_file(root / 'converted' / (str(row['id']) + Path(row['output_name']).suffix), root)
 
@@ -106,12 +116,14 @@ def public_job(db, row, detail=False):
     result.pop('expire_only',None)
     owner=db.execute('SELECT username FROM users WHERE id=%s',(row['owner_id'],)).fetchone()
     result['owner_name']=owner['username'] if owner else None
-    result['files_count'],result['output_bytes'],result['failed_count'],result['completed_count'] = db.execute("""
+    result['files_count'],result['output_bytes'],result['failed_count'],result['completed_count'],result['finalized_count'],result['input_bytes'],result['received_bytes'] = db.execute("""
         SELECT count(*) AS n,coalesce(sum(output_size),0) AS bytes,
           count(*) FILTER(WHERE error IS NOT NULL) AS failed,
-          count(*) FILTER(WHERE output_size IS NOT NULL) AS completed
+          count(*) FILTER(WHERE output_size IS NOT NULL) AS completed,
+          count(*) FILTER(WHERE finalized) AS finalized,coalesce(sum(size),0) AS input_bytes,coalesce(sum(received),0) AS received_bytes
         FROM tool_files WHERE job_id=%s
         """,(row['id'],)).fetchone().values()
+    result['waiting_queue']=row['state']=='uploading' and result['files_count']==result['finalized_count']
     q = db.execute("""SELECT seq,media_progress_percent,media_current_file,media_eta_seconds FROM work_queue
         WHERE tool_job_id=%s ORDER BY seq DESC LIMIT 1""",(row['id'],)).fetchone()
     if q:
@@ -126,17 +138,16 @@ def public_job(db, row, detail=False):
 
 def profile_objects(profile):
     try:
+        if any(type(p.get('force',False)) is not bool for p in (profile['photo'],profile['video'])):
+            raise ValueError('Недопустимый параметр force')
         return PhotoProfile(**profile['photo']), VideoProfile(**profile['video'])
-    except (TypeError,ValueError,KeyError) as exc:
+    except (TypeError,ValueError,KeyError,AttributeError) as exc:
         raise HTTPException(422,'Недопустимые параметры перекодирования') from exc
 
 
 def obligations(db, exclude=None):
     # Reserve unreceived bytes and an initial output allowance for accepted work.
-    return int(db.execute("""SELECT coalesce(sum((f.size-f.received)+greatest(f.size,268435456)),0) AS n
-        FROM tool_files f JOIN tool_jobs j ON j.id=f.job_id
-        WHERE j.state IN ('uploading','queued','running') AND f.output_size IS NULL
-          AND (%s::uuid IS NULL OR j.id<>%s::uuid)""",(exclude,exclude)).fetchone()['n'])
+    return disk_guard.tool_commitments(db,exclude)
 
 
 def create_job(user, job_id, profile, manifest):
@@ -160,7 +171,7 @@ def create_job(user, job_id, profile, manifest):
         count=db.execute("SELECT count(*) AS n FROM tool_jobs WHERE owner_id=%s AND state IN ('uploading','queued','running')",(user['id'],)).fetchone()['n']
         if count>=5:
             raise HTTPException(429,'Слишком много активных заданий')
-        disk_guard.check_admission(obligations(db)+sum(f['size']+max(f['size'],MARGIN) for f in manifest),include_tools=False)
+        disk_guard.check_admission(MARGIN+obligations(db)+sum(f['size']+disk_guard.tool_output_allowance(f['size'],f['kind']) for f in manifest),include_tools=False)
         db.execute('INSERT INTO tool_jobs(id,owner_id,profile) VALUES (%s,%s,%s)',(job_id,user['id'],Jsonb(profile)))
         for f,name in zip(manifest,names):
             db.execute('INSERT INTO tool_files(id,job_id,filename,output_name,kind,size) VALUES (%s,%s,%s,%s,%s,%s)',
@@ -185,8 +196,11 @@ def upload_lock(job_id, file_id, user):
 
 
 def offset(root,row):
-    path=source_path(root,row)
-    return row['size'] if row['finalized'] else path.stat().st_size if path.exists() else 0
+    path=receiving_path(root,row)
+    n=row['size'] if row['finalized'] else path.stat().st_size if path.exists() else 0
+    if n>row['size']:
+        raise HTTPException(409,'Файл повреждён')
+    return n
 
 
 def upload_status(job_id,file_id,user,checksum=False):
@@ -198,7 +212,7 @@ def upload_status(job_id,file_id,user,checksum=False):
         n=offset(root,row)
         result={'size':row['size'],'offset':n,'finalized':row['finalized']}
         if checksum and n and not row['finalized']:
-            with source_path(root,row).open('rb') as stream:
+            with receiving_path(root,row).open('rb') as stream:
                 result['prefix_chunks']=[hashlib.sha256(block).hexdigest() for block in iter(lambda:stream.read(CHUNK),b'')]
         return result
 
@@ -215,8 +229,8 @@ def append(job_id,file_id,user,start,chunk):
         if start!=n or n+len(chunk)>row['size']:
             raise HTTPException(409,'Смещение загрузки изменилось')
         disk_guard.check_admission(len(chunk)+MARGIN+obligations(db,job_id),include_tools=False)
-        subdir(root,'originals')
-        path=source_path(root,row)
+        subdir(root,'temp')
+        path=upload_part(root,row)
         with os.fdopen(os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600),'r+b') as stream:
             stream.seek(n)
             stream.write(chunk)
@@ -250,6 +264,11 @@ def finish_upload(job_id,file_id,user):
         if not row['finalized']:
             if job['state']!='uploading' or offset(root,row)!=row['size']:
                 raise HTTPException(409,'Файл не загружен полностью')
+            subdir(root,'originals')
+            original=source_path(root,row)
+            if not original.exists():
+                os.replace(upload_part(root,row),original)
+                sync_dir(root/'temp')
             sync_dir(root/'originals')
             db.execute('UPDATE tool_files SET finalized=true,received=size WHERE id=%s',(file_id,))
             db.execute('UPDATE tool_jobs SET updated_at=now() WHERE id=%s',(job_id,))
@@ -269,7 +288,7 @@ def retry(job_id,user):
             raise HTTPException(409,'Нет файлов для повтора')
         if db.execute("SELECT count(*) AS n FROM work_queue WHERE state='queued'").fetchone()['n']>=work_queue.MAX_WAITING:
             raise HTTPException(429,'Очередь заполнена')
-        needed=db.execute('SELECT coalesce(sum(greatest(size,%s)),0) AS n FROM tool_files WHERE job_id=%s AND output_size IS NULL',(MARGIN,job_id)).fetchone()['n']
+        needed=sum(disk_guard.tool_output_allowance(f['size'],f['kind']) for f in files(db,job_id) if f['output_size'] is None)+MARGIN
         disk_guard.check_admission(obligations(db)+needed,include_tools=False)
         db.execute("UPDATE tool_files SET error=NULL WHERE job_id=%s AND output_size IS NULL",(job_id,))
         db.execute("""INSERT INTO work_queue(kind,tool_job_id,media_total_count,media_completed_count,media_failed_count)
@@ -283,6 +302,9 @@ def request_delete(job_id,user):
         db.execute('SELECT pg_advisory_xact_lock(%s)',(work_queue.LOCK,))
         row=db.execute('SELECT * FROM tool_jobs WHERE id=%s FOR UPDATE',(job_id,)).fetchone()
         if row is None:
+            recent=db.execute("SELECT count(*) AS n FROM tool_jobs WHERE owner_id=%s AND state='deleted' AND created_at>now()-interval '1 hour'",(user['id'],)).fetchone()['n']
+            if recent>=100:
+                raise HTTPException(429,'Слишком много отменённых заданий')
             db.execute("INSERT INTO tool_jobs(id,owner_id,profile,state) VALUES (%s,%s,'{}','deleted')",(job_id,user['id']))
             return
         if not is_owner(user) and row['owner_id']!=user['id']:
@@ -295,12 +317,12 @@ def request_delete(job_id,user):
 
 def run(item, *, stopping, cpus):
     ident,seq=item['id'],item['seq']
-    root=directory(ident)
+    root=None
     last_check=0.0
     reserved_other=0
     cancelled=False
     def stop():
-        nonlocal last_check,cancelled
+        nonlocal last_check,cancelled,reserved_other
         if stopping():
             return True
         now=time.monotonic()
@@ -309,6 +331,8 @@ def run(item, *, stopping, cpus):
             with connect() as db:
                 row=get_job(db,ident)
                 cancelled=row['state']!='running'
+                reserved_other=obligations(db,ident)
+            if cancelled:return True
             total,free=disk_guard.stat(root)
             if free<disk_guard.reserve(total)+MARGIN+reserved_other:
                 raise HTTPException(507,'Недостаточно места для обработки')
@@ -316,6 +340,8 @@ def run(item, *, stopping, cpus):
     interrupted=False
     fatal=None
     try:
+        root=directory(ident)
+        cpus=cpus() if callable(cpus) else cpus
         with pin_existing(root):
             with connect() as db:
                 job=get_job(db,ident)
@@ -334,7 +360,10 @@ def run(item, *, stopping, cpus):
                     if output.is_file() and output.stat().st_size==row['output_size']:
                         source.unlink(missing_ok=True)
                         continue
-                    raise ValueError('Не найден опубликованный результат')
+                    with connect() as db:
+                        db.execute("UPDATE tool_files SET output_size=NULL,action=NULL,error='Не найден опубликованный результат' WHERE id=%s",(row['id'],))
+                    if not source.is_file():
+                        continue
                 partial=owned_file(root/'temp'/(str(row['id'])+'.part'+output.suffix),root)
                 partial.unlink(missing_ok=True)
                 # A crash before DB commit leaves the original intact.
@@ -384,7 +413,7 @@ def run(item, *, stopping, cpus):
                     partial.unlink(missing_ok=True)
                 with connect() as db:
                     db.execute('UPDATE tool_files SET output_size=%s,action=%s,error=%s WHERE id=%s',(size,action if size is not None else None,failure,row['id']))
-                    db.execute("""UPDATE work_queue SET media_completed_count=(SELECT count(*) FROM tool_files WHERE job_id=%s AND output_size IS NOT NULL),
+                    db.execute("""UPDATE work_queue SET media_completed_count=(SELECT count(*) FROM tool_files WHERE job_id=%s AND (output_size IS NOT NULL OR error IS NOT NULL)),
                         media_failed_count=(SELECT count(*) FROM tool_files WHERE job_id=%s AND error IS NOT NULL),
                         media_progress_percent=%s WHERE seq=%s""",(ident,ident,100*(index+1)/len(rows),seq))
                 if size is not None:
@@ -409,7 +438,7 @@ def run(item, *, stopping, cpus):
                 if fatal:
                     db.execute('UPDATE tool_files SET error=coalesce(error,%s) WHERE job_id=%s AND output_size IS NULL',(fatal,ident))
                 failed=db.execute('SELECT count(*) AS n FROM tool_files WHERE job_id=%s AND output_size IS NULL',(ident,)).fetchone()['n']
-                status='completed_with_errors' if failed else 'completed'
+                status='completed_with_errors' if failed or fatal else 'completed'
                 db.execute("""UPDATE tool_jobs SET state=%s,error=%s,finished_at=now(),updated_at=now(),
                     expires_at=now()+(SELECT retention_hours FROM tool_settings WHERE id=1)*interval '1 hour' WHERE id=%s""",(status,fatal,ident))
             db.execute("""UPDATE work_queue SET state=%s,finished_at=now(),media_current_file=NULL,media_eta_seconds=NULL,
@@ -476,8 +505,11 @@ def download(job_id,user,file_id=None):
                 os.utime(target,None)
             class Pins:
                 def close(self):
-                    archive_pin.close()
-                    pin.close()
+                    try:
+                        if target.is_file():os.utime(target,None)
+                    finally:
+                        archive_pin.close()
+                        pin.close()
             return LeasedFileResponse(target,archive_pin=Pins(),filename='Перекодирование.zip',media_type='application/zip')
         except BaseException:
             archive_pin.close()
@@ -505,13 +537,13 @@ def maintenance():
         candidates=db.execute("SELECT id,state FROM tool_jobs WHERE state IN ('deleting','completed','completed_with_errors')").fetchall()
     for row in candidates:
         ident=row['id']
-        root=directory(ident)
-        if row['state']!='deleting':
-            if root.is_dir():
-                archive_cache.sweep_folder(root/'archives',reference=True)
-            continue
         fd=None
         try:
+            root=directory(ident)
+            if row['state']!='deleting':
+                if root.is_dir():
+                    archive_cache.sweep_folder(root/'archives',reference=True)
+                continue
             if root.exists():
                 fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
                 try:
