@@ -3,6 +3,7 @@ import {useSessionStore} from '../../../stores/session'
 const session=useSessionStore()
 import {onMounted,ref} from 'vue'
 import {systemApi} from '../../../api/system'
+import {toolsApi} from '../../../api/tools'
 import {bytes,errorText} from '../../../utils/format'
 import {usePolling} from '../../../composables/usePolling'
 import type {StorageLimits} from '../../../types/api'
@@ -11,6 +12,14 @@ import BudgetSummary from './BudgetSummary.vue'
 import {gibValue,parseGib} from './quotaUnits'
 const emit=defineEmits<{(e:'refresh'):void}>()
 const data=ref<StorageLimits|null>(null),loading=ref(false),saving=ref(false),error=ref(''),message=ref('')
+const toolHours=ref<number|null>(null),toolSaving=ref(false),toolMessage=ref(''),toolError=ref('')
+async function loadTools(){try{toolHours.value=(await toolsApi.settings()).retention_hours;toolError.value=''}catch(e){toolError.value=errorText(e)}}
+async function saveTools(){
+  if(toolHours.value===null||toolSaving.value)return
+  toolSaving.value=true;toolMessage.value='';toolError.value=''
+  try{toolHours.value=(await toolsApi.saveSettings(toolHours.value)).retention_hours;toolMessage.value='Срок хранения инструментов сохранён'}
+  catch(e){toolError.value=errorText(e)}finally{toolSaving.value=false}
+}
 const personal=ref(false),temporary=ref<string|number>(''),reserve=ref<string|number>(''),dirty=ref(false)
 function apply(value:StorageLimits){data.value=value;personal.value=value.policy.personal_enabled;temporary.value=gibValue(value.policy.temporary_limit_bytes);reserve.value=gibValue(value.policy.disk_reserve_bytes);dirty.value=false}
 async function refresh(){
@@ -27,7 +36,7 @@ async function save(){
   message.value='Настройки лимитов сохранены';emit('refresh')
  }catch(e){error.value=errorText(e)}finally{saving.value=false}
 }
-onMounted(()=>void refresh())
+onMounted(()=>{void refresh();void loadTools()})
 usePolling(refresh,15000)
 </script>
 <template>
@@ -49,6 +58,16 @@ usePolling(refresh,15000)
    </form>
   </template>
   <p v-else class="meta">{{loading?'Загружаем лимиты…':'Настройки недоступны.'}}</p>
+ </section>
+ <section class="panel stack">
+  <h2>Хранение инструментов</h2>
+  <p class="meta">Срок готовых результатов отсчитывается с завершения задания. Изменение действует на последующие завершения; личная квота и политика ФО не изменяются.</p>
+  <p v-if="toolError" class="alert error" role="alert">{{toolError}}</p>
+  <form v-if="toolHours!==null" class="stack" @submit.prevent="saveTools">
+    <label class="field">Срок хранения, часы<input v-model.number="toolHours" type="number" min="1" max="168" step="1" required :disabled="toolSaving||!session.can('storage.configure')"/></label>
+    <UiButton v-if="session.can('storage.configure')" kind="primary" type="submit" :loading="toolSaving">Сохранить</UiButton>
+    <p v-if="toolMessage" role="status">{{toolMessage}}</p>
+  </form>
  </section>
  <template v-if="data">
   <section class="panel stack"><h2>Дисковый резерв</h2><div class="grid2">

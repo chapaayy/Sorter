@@ -1,5 +1,5 @@
 import type {DeletionProgress,RunProgress} from './api'
-export type QueueKind='fo_processing'|'reference_preparation'|'media_preparation'|'reference_deletion'
+export type QueueKind='fo_processing'|'reference_preparation'|'media_preparation'|'reference_deletion'|'tool_conversion'
 export type QueueStatus='queued'|'running'|'blocked'|'completed'|'completed_with_errors'|'stopped'|'failed'|'interrupted'
 export interface QueueTask {
   owner_id?:string;
@@ -11,6 +11,7 @@ export interface QueueTask {
   reference_job_id:string|null
   media_batch_id?:string|null
   reference_deletion_id?:string|null
+  tool_job_id?:string|null
   deletion_sam?:string|null
   deletion_photo_id?:string|null
   media_progress_percent?:number|null

@@ -68,6 +68,9 @@ onMounted(()=>{if(props.accountId)void select(props.accountId);else void load()}
         </form>
       </template>
       <CategoryTable :categories="detail.categories" :unavailable="!detail.sampled_at"/>
+      <h3>Временные файлы инструментов</h3>
+      <p class="meta">Физический объём: {{bytes(detail.sampled_at?sum(detail.tool_temporary||{},'allocated_bytes'):null)}} · в личную квоту не входит.</p>
+      <CategoryTable :categories="detail.tool_temporary||{}" :unavailable="!detail.sampled_at"/>
       <h3>Фотоотчёты</h3>
       <p class="meta">Миниатюры могут использоваться несколькими ФО и относятся к аккаунту, а не к отдельной партии.</p>
       <details v-for="batch in detail.batches" :key="batch.batch_id" class="batch-row">

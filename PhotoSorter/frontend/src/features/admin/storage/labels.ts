@@ -15,13 +15,13 @@ export const labels:Record<string,string>={
   fo_processing:'Обработка ФО',reference_preparation:'Подготовка образцов',reference_deletion:'Удаление образцов',
   upload:'Загрузка файлов',download:'Скачивание файлов',archive:'Создание ZIP',transcode:'Перекодирование',model:'Загрузка модели',model_install:'Установка модели'
 }
-Object.assign(labels,{fo_upload:'Загрузка ФО',reference_upload:'Загрузка образцов',result_export:'Публикация результатов',video_frames:'Кадры видео',frame_index:'Индекс кадров',video_poster:'Кадр для миниатюры',atomic_write:'Атомарная запись'})
+Object.assign(labels,{tool_original:'Оригиналы инструментов',tool_output:'Результаты инструментов',tool_fragment:'Промежуточные файлы инструментов',tool_archive:'ZIP и служебные файлы инструментов',tool_conversion:'Перекодирование инструментов',tool_upload:'Загрузка инструментов',fo_upload:'Загрузка ФО',reference_upload:'Загрузка образцов',result_export:'Публикация результатов',video_frames:'Кадры видео',frame_index:'Индекс кадров',video_poster:'Кадр для миниатюры',atomic_write:'Атомарная запись'})
 export const categoryName=(key:string)=>labels[key]||key
 export const groups=[
  {label:'Фотоотчёты',keys:['fo_original','fo_normalized','result_media','result_metadata','run_state','fo_thumbnail']},
  {label:'Образцы',keys:['reference_object','reference_gallery','reference_embedding','reference_thumbnail']},
  {label:'Модели ИИ',keys:['model_weights','model_source','model_metadata','technical_cache']},
- {label:'Временные файлы',keys:['fo_upload_part','reference_upload_part','transcode_temp','video_frames','processing_staging','fo_embedding_temp','zip_results','zip_construction','zip_references','zip_fragment','archive_lock','atomic_fragment','model_download','scratch']},
+ {label:'Временные файлы',keys:['fo_upload_part','reference_upload_part','transcode_temp','video_frames','processing_staging','fo_embedding_temp','zip_results','zip_construction','zip_references','zip_fragment','archive_lock','atomic_fragment','model_download','scratch','tool_original','tool_output','tool_fragment','tool_archive']},
  {label:'База данных',keys:['postgres_data']},
  {label:'Журналы MAP',keys:['service_log','run_log','access_log','audit_event']},
  {label:'Служебные файлы и инфраструктура',keys:['caddy_state','audit_snapshot','updater_backup','updater_workspace','builder_marker','updater_control','updater_rpc_socket','installation_state']}

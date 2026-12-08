@@ -118,7 +118,7 @@ export interface StorageRegistry {
   temporary?:StorageCounter;temporary_peak_bytes:number;reference_history?:StorageHistory
   missing_expected?:number;issues?:Record<string,number>;cross_owner_inode_conflicts?:number
   reserved_bytes?:number;reservations?:Record<string,{bytes:number;operations:number}>;temporary_budget?:StorageBudget
-  unfinished_fo?:{files:number;remaining_bytes:number};unfinished_references?:{files:number;remaining_bytes:number}
+  unfinished_fo?:{files:number;remaining_bytes:number};unfinished_references?:{files:number;remaining_bytes:number};unfinished_tools?:{files:number;remaining_bytes:number}
   temporary_operations?:{rows:Array<{operation_key:string;category:string;owner_id:number|null;batch_id:string|null;run_id:string|null;files:number;logical_bytes:number;allocated_bytes:number}>;total_groups:number;partial:boolean}
 }
 export interface PhysicalTreeBucket {file_bytes:number;directory_bytes:number;files:number;directories:number;hardlink_paths:number}
@@ -172,7 +172,7 @@ export interface StorageUsage {
 export interface StorageAccount {id:string;username:string;access_role:string;usage?:StorageCounter|null;quota?:StorageBudget}
 export interface StorageAccountsPage {rows:StorageAccount[];total:number;offset:number;limit:number;sampled_at:string|null;partial:boolean}
 export interface StorageAccountDetail {
-  account:StorageAccount;categories:Record<string,StorageCounter>;batches:Array<{batch_id:string;display_name:string;categories:Record<string,StorageCounter>}>
+  account:StorageAccount;categories:Record<string,StorageCounter>;tool_temporary?:Record<string,StorageCounter>;batches:Array<{batch_id:string;display_name:string;categories:Record<string,StorageCounter>}>
   total:number;offset:number;limit:number;sampled_at:string|null;basis:string
 }
 export interface StorageOperations {

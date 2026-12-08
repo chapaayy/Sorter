@@ -20,9 +20,10 @@ const deletion=useDeletionStore()
 const removal=computed(()=>deletionProgress(props.task.batch_delete_state,props.task.batch_deletion_progress,
   !!props.task.batch_id&&deletion.pending(props.task.batch_id)))
 const preparing=computed(()=>isPrep(props.task))
-const media=computed(()=>props.task.kind==='media_preparation')
+const tools=computed(()=>props.task.kind==='tool_conversion')
+const media=computed(()=>props.task.kind==='media_preparation'||tools.value)
 const removingRef=computed(()=>props.task.kind==='reference_deletion')
-const canStop=computed(()=>!media.value&&!removingRef.value&&
+const canStop=computed(()=>(!media.value||tools.value)&&!removingRef.value&&
   (props.task.state==='running'||props.task.state==='queued'))
 const progress=computed<number|null>(()=>{
   if(removal.value.deleting||removal.value.failed)return removal.value.percent
@@ -41,6 +42,7 @@ const stage=computed(()=>{
   if(removal.value.deleting||removal.value.failed)return removal.value.stage
   if(media.value){
     const task=props.task
+    if(task.stop_requested)return 'Остановка и удаление'
     if(task.state==='queued')return 'Перекодирование файлов · в очереди'
     if(task.state==='running')return 'Перекодирование файлов · '+(task.completed_count??0)+' из '+task.total_count+
       (task.media_current_file?' · '+task.media_current_file:'')
@@ -86,7 +88,7 @@ const count=computed(()=>preparing.value||media.value?props.task.total_count:pro
   :title="preparing?'Подготовка образцов':media?'Перекодирование файлов':
     removingRef?'Удаление образца'+(task.deletion_sam?' · '+task.deletion_sam:''):task.batch_name||'Фотоотчёт'"
   :thumbnail-url="preparing?null:task.fo_thumbnail_url"
-  :icon="preparing||removingRef?'references':'photos'"
+  :icon="tools?'tools':preparing||removingRef?'references':'photos'"
   :status="removal.deleting?'Удаляется':removal.failed?'Ошибка удаления':task.stop_requested&&task.state==='running'?'Остановка':task.state==='queued'&&task.queue_position!=null?'В очереди №'+task.queue_position:STATE_RU[task.state]"
   :tone="tone" :progress="progress" :stage="stage" :indeterminate="removal.inProgress"
   :progress-motion-key="task.state==='running'&&!task.stop_requested&&!removal.deleting&&!removal.failed?String(task.seq):null"
@@ -94,33 +96,35 @@ const count=computed(()=>preparing.value||media.value?props.task.total_count:pro
   :time-detail="removal.deleting||removal.failed?undefined:time.detail"
   :active="task.state==='running'&&!removal.deleting&&!removal.failed">
   <template #meta>
-    <span>{{preparing||removingRef?'Образцы':media?task.batch_name:'ФО'}}</span>
+    <span>{{tools?'Инструменты · '+(task.batch_name||''):preparing||removingRef?'Образцы':media?task.batch_name:'ФО'}}</span>
     <span v-if="count!=null">{{count}} {{media?"файлов":"фото"}}</span>
     <span v-if="task.kind==='fo_processing'">{{task.fo_selected_regions?.length?
       'Регионы: '+task.fo_selected_regions.join(', '):'Все регионы'}}</span>
-    <span v-if="preparing&&task.failed_count">Ошибок: {{task.failed_count}}</span>
+    <span v-if="(preparing||tools)&&task.failed_count">Ошибок: {{task.failed_count}}</span>
     <span v-if="task.state!=='queued'&&task.state!=='running'">{{date(task.created_at)}}</span>
   </template>
   <template #actions>
-    <button v-if="task.state==='running'&&canStop&&session.can(preparing?'queue.preparation':'queue.stop',task.owner_id)" type="button" class="task-card-action"
+    <button v-if="task.state==='running'&&canStop&&(tools||session.can(preparing?'queue.preparation':'queue.stop',task.owner_id))" type="button" class="task-card-action"
       :disabled="busy||!!task.stop_requested" aria-label="Остановить задачу"
       title="Остановить задачу" @click="emit('action',task,'stop')">■</button>
     <button v-if="preparing&&session.can('queue.shared')" type="button" class="task-card-action"
       @click="emit('details',task)">Подробности</button>
+    <RouterLink v-else-if="tools&&task.tool_job_id" :to="'/tools/conversion/'+task.tool_job_id" class="task-card-action">Открыть задание</RouterLink>
     <RouterLink v-else-if="media&&task.batch_id&&session.can('photos.view',task.owner_id)" :to="'/fo/'+task.batch_id" class="task-card-action">Открыть ФО</RouterLink>
     <RouterLink v-else-if="task.fo_run_id&&session.can('queue.detail',task.owner_id)" :to="'/queue/runs/'+task.fo_run_id"
       class="task-card-action">Обработка</RouterLink>
   </template>
   <template #menu>
     <button v-if="preparing&&session.can('queue.shared')" type="button" @click="emit('details',task)">Открыть подробности</button>
+    <RouterLink v-else-if="tools&&task.tool_job_id" :to="'/tools/conversion/'+task.tool_job_id" class="task-card-action">Открыть задание</RouterLink>
     <RouterLink v-else-if="media&&task.batch_id&&session.can('photos.view',task.owner_id)" :to="'/fo/'+task.batch_id" class="task-card-action">Открыть ФО</RouterLink>
     <RouterLink v-else-if="task.fo_run_id&&session.can('queue.detail',task.owner_id)" :to="'/queue/runs/'+task.fo_run_id">Ход обработки</RouterLink>
     <button v-if="hasBlockingFailure(task)&&session.can('queue.preparation')" type="button" :disabled="busy"
       @click="emit('action',task,'retry')">Повторить подготовку</button>
     <button v-if="preparing&&hasBlockingFailure(task)&&session.can('queue.preparation')" type="button" class="is-danger"
       :disabled="busy" @click="emit('action',task,'skip')">Пропустить обновление</button>
-    <button v-if="task.state==='queued'&&canStop&&session.can(preparing?'queue.preparation':'queue.stop',task.owner_id)" type="button" class="is-danger"
-      :disabled="busy" @click="emit('action',task,preparing?'skip':'stop')">Убрать из очереди</button>
+    <button v-if="task.state==='queued'&&canStop&&!task.stop_requested&&(tools||session.can(preparing?'queue.preparation':'queue.stop',task.owner_id))" type="button" class="is-danger"
+      :disabled="busy" @click="emit('action',task,preparing?'skip':'stop')">{{tools?'Отменить задание':'Убрать из очереди'}}</button>
   </template>
 </CompactTaskCard>
 </template>

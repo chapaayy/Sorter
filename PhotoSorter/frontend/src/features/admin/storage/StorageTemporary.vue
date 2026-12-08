@@ -33,6 +33,8 @@ usePolling(refresh,15000)
     <h3>Незавершённые загрузки</h3>
     <div class="row between wrap"><span>ФО: {{registry?.unfinished_fo?.files??'—'}} файлов</span><strong>Осталось {{bytes(registry?.unfinished_fo?.remaining_bytes)}}</strong></div>
     <div class="row between wrap"><span>Образцы: {{registry?.unfinished_references?.files??'—'}} файлов</span><strong>Осталось {{bytes(registry?.unfinished_references?.remaining_bytes)}}</strong></div>
+    <div class="row between wrap"><span>Инструменты: {{registry?.unfinished_tools?.files??'—'}} файлов</span><strong>Осталось {{bytes(registry?.unfinished_tools?.remaining_bytes)}}</strong></div>
+    <p class="meta">Незавершённые загрузки инструментов удаляются после 24 часов отсутствия активности.</p>
     <p class="meta">Следующий возможный срок проверки ФО: {{date(data?.unfinished_fo_next_eligible_at)}}; образцов: {{date(data?.unfinished_reference_next_eligible_at)}}. Незавершённые загрузки защищены действующими операциями; срок без активности — 30 дней.</p>
     <h3>Активные операции</h3>
     <p v-if="data&&!data.cleanup_worker.alive" class="alert warning" role="status">Нет свежего сигнала службы очистки.</p>
@@ -52,7 +54,7 @@ usePolling(refresh,15000)
       <summary>Наблюдаемые временные файлы ({{registry?.temporary_operations?.total_groups??'—'}} групп)</summary>
       <div v-for="row in registry?.temporary_operations?.rows||[]" :key="row.operation_key+row.category" class="stack item">
         <div class="row between wrap"><strong>{{categoryName(row.category)}}</strong><strong>{{bytes(row.allocated_bytes)}}</strong></div>
-        <code>{{row.operation_key}}</code><span class="meta">{{row.files}} файлов · {{bytes(row.logical_bytes)}} логически</span>
+        <code>{{row.operation_key}}</code><span v-if="row.owner_id!==null" class="meta">Аккаунт #{{row.owner_id}}</span><span class="meta">{{row.files}} файлов · {{bytes(row.logical_bytes)}} логически</span>
       </div>
       <p v-if="registry?.temporary_operations?.partial" class="meta">Показаны 100 крупнейших групп, общий объём включает остальные.</p>
     </details>

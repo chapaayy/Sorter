@@ -3,6 +3,7 @@ import {computed,onMounted,ref,watch} from 'vue'
 import {useRoute} from 'vue-router'
 import {workQueueApi} from '../../api/workQueue'
 import {runApi} from '../../api/runs'
+import {toolsApi} from '../../api/tools'
 import {usePolling} from '../../composables/usePolling'
 import {useNoticeStore} from '../../stores/notice'
 import {errorText} from '../../utils/format'
@@ -25,7 +26,7 @@ const detail=ref<string|null>(null)
 const confirm=ref<{task:QueueTask;action:'stop'|'retry'|'skip'}|null>(null)
 const active=computed(()=>[...tasks.value].sort((a,b)=>a.seq-b.seq))
 const filteredHistory=computed(()=>history.value.filter(item=>(
-  (item.batch_name||'')+' '+item.seq+' '+(item.kind==='reference_preparation'?'образцы':item.kind==='media_preparation'?'перекодирование файлов':'фотографии')
+  (item.batch_name||'')+' '+item.seq+' '+(item.kind==='reference_preparation'?'образцы':(item.kind==='media_preparation'||item.kind==='tool_conversion')?'перекодирование файлов инструменты':'фотографии')
 ).toLowerCase().includes(search.value.toLowerCase())))
 // Only acknowledge outcomes actually present in the opened history, not merely
 // a click on the history button or a failed history request.
@@ -75,10 +76,13 @@ async function moreHistory(){
 async function submit(){
   const target=confirm.value
   if(!target||busy.value)return
-  const key=target.task.reference_job_id||target.task.fo_run_id||''
+  const key=target.task.tool_job_id||target.task.reference_job_id||target.task.fo_run_id||''
   busy.value=key
   try{
-    if(target.task.kind==='fo_processing'){
+    if(target.task.kind==='tool_conversion'){
+      if(target.action!=='stop'||!target.task.tool_job_id)throw new Error('Неверное действие для инструмента')
+      await toolsApi.remove(target.task.tool_job_id)
+    }else if(target.task.kind==='fo_processing'){
       if(target.action!=='stop'||!target.task.fo_run_id)throw new Error('Неверное действие для ФО')
       await runApi.stop(target.task.fo_run_id)
     }else{
@@ -88,7 +92,7 @@ async function submit(){
       else if(target.action==='skip')await workQueueApi.skip(jobId,crypto.randomUUID())
       else await workQueueApi.stop(jobId)
     }
-    notice.add(target.action==='retry'?'Подготовка возвращена в очередь':
+    notice.add(target.task.kind==='tool_conversion'?'Запрошена полная отмена задания':target.action==='retry'?'Подготовка возвращена в очередь':
       target.action==='skip'?'Обновление образцов явно пропущено':'Запрошена остановка','ok')
     confirm.value=null
     await refresh()
@@ -97,6 +101,7 @@ async function submit(){
 }
 function message(){
   if(!confirm.value)return ''
+  if(confirm.value.task.kind==='tool_conversion')return 'Все загруженные и перекодированные файлы будут удалены. Восстановить их будет невозможно.'
   return confirm.value.action==='retry'
     ?'Повторная подготовка сохранит исходное место в очереди. Следующие ФО дождутся результата.'
     :confirm.value.action==='skip'
@@ -120,7 +125,7 @@ function message(){
   <div v-if="active.length" class="stack" aria-label="Текущие задания">
     <QueueTaskRow v-for="task in active" :key="task.seq"
       :task="task" :position="task.queue_position??undefined" :estimate="estimates.get(task.seq)"
-      :busy="busy===task.reference_job_id||busy===task.fo_run_id"
+      :busy="!!busy&&(busy===task.reference_job_id||busy===task.fo_run_id||busy===task.tool_job_id)"
       @action="(t,action)=>confirm={task:t,action}"
       @details="t=>detail=t.reference_job_id"/>
     <div v-if="activeTotal>active.length" class="meta">
@@ -147,8 +152,8 @@ function message(){
 </template>
 <QueueTaskDetail v-if="detail" :job-id="detail" @close="detail=null"/>
 <ConfirmDialog v-if="confirm" :busy="!!busy"
-  :title="confirm.action==='retry'?'Повторить подготовку?':confirm.action==='skip'?'Пропустить обновление образцов?':'Остановить задачу?'"
+  :title="confirm.task.kind==='tool_conversion'?'Отменить задание?':confirm.action==='retry'?'Повторить подготовку?':confirm.action==='skip'?'Пропустить обновление образцов?':'Остановить задачу?'"
   :message="message()" :danger="confirm.action!=='retry'"
-  :confirm-label="confirm.action==='retry'?'Повторить':confirm.action==='skip'?'Пропустить обновление':'Остановить'"
+  :confirm-label="confirm.task.kind==='tool_conversion'?'Отменить задание':confirm.action==='retry'?'Повторить':confirm.action==='skip'?'Пропустить обновление':'Остановить'"
   @cancel="confirm=null" @confirm="submit"/>
 </template>
