@@ -323,3 +323,12 @@ SQL-изменения до `0016_library_notice_delivery.sql` сохраняю�
 - `PhotoSorter/backend/server/db/migrations/0031_reference_match_cutoff.sql` — настройка `processing_settings.min_match_score` с нулевым default.
 - `PhotoSorter/backend/tests/test_reference_match_cutoff.py` — граничные значения, фильтрация внутри группы, видео, settings, закрепление порога в задачах.
 
+
+## Tools / перекодирование
+
+- `PhotoSorter/backend/server/services/tools_conversion.py` — задания, файлы, загрузка, обработка, ZIP, удаление и TTL.
+- `PhotoSorter/backend/server/api/routes/tools_conversion.py` — HTTP API.
+- `PhotoSorter/backend/server/media/tool_conversion.py` — фото и видео; `server/media/estimate.py` — существующий оценщик прогресса.
+- `PhotoSorter/frontend/src/features/tools/ConversionView.vue` — список, форма, детали и управление заданиями.
+- Миграции `0037_tools_conversion.sql`, `0038_tool_source_format.sql` — таблицы и связь с FIFO.
+- `docs/TOOLS_CONVERSION.md` — эксплуатационный контракт.

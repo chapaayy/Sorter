@@ -240,3 +240,7 @@ Shell
 
 **Порог сходства с образцами:** настройка `MegaLocSettings.vue` → `/api/processing-settings` → `processing_settings.min_match_score` → `jobs._enqueue_locked` (фиксируется в `jobs.snapshot`) → `app/jobs/worker.py` после `match_grouped_megaloc` и `media.collapse` → `app/results/match_filter.py` → прежний `save_model` / `_Неопределено` / ZIP. Сходство для ФО с SAM выбранной группой — независимое диагностическое поле `assigned_sam_score` из прежней score-матрицы; математика MegaLoc и группировка ФО не затронуты. `0.000` означает отсутствие фильтра.
 
+
+## Инструменты
+
+`PhotoSorter/backend/server/services/tools_conversion.py` — жизненный цикл, загрузки, FIFO, worker, выдача и очистка. `api/routes/tools_conversion.py` — авторизованный API. `media/tool_conversion.py` — конвертация. `PhotoSorter/frontend/src/features/tools/ConversionView.vue` — страница. `work_queue` связывает задания инструментов с существующим worker. Миграции 0037 и 0038, подробности `docs/TOOLS_CONVERSION.md`.
