@@ -124,10 +124,26 @@ def observe(db,root,keys,generation=None,onerror=lambda:None):
     ref_parts={(str(r["session_id"]),str(r["upload_id"])) for r in db.execute(
         "SELECT session_id,upload_id FROM reference_import_files WHERE upload_id=ANY(%s::uuid[])",
         ([p[4]["upload_uuid"] for p in pending if p[2]=="reference_upload_part"],))}
+    tool_ids=list({p[4]["session_uuid"] for p in pending if p[2].startswith("tool_")})
+    tool_jobs={str(r["id"]):r for r in db.execute("SELECT id,owner_id,state FROM tool_jobs WHERE id=ANY(%s::uuid[])",(tool_ids,))}
+    tool_files={str(r["id"]):r for r in db.execute("SELECT f.* FROM tool_files f WHERE f.job_id=ANY(%s::uuid[])",(tool_ids,))}
     values=[]
     for key,st,category,scope,fields,issue,kind in pending:
         user=int(fields["user_id"]) if "user_id" in fields else None
         batch=fields.get("batch_uuid");run=fields.get("run_id")
+        if category.startswith("tool_"):
+            job=tool_jobs.get(fields.get("session_uuid"))
+            if not job:issue=issue or "orphan_tool_job"
+            else:
+                user=job["owner_id"]
+                if category!="tool_archive":
+                    item=tool_files.get(fields.get("upload_uuid"))
+                    if not item or str(item["job_id"])!=fields["session_uuid"]:issue=issue or "orphan_tool_file"
+                    else:
+                        expected=item["source_ext"] if category=="tool_original" else item["target_ext"]
+                        if fields.get("ext")!=expected:issue=issue or "unexpected_tool_path"
+                        if category=="tool_output" and item["state"]=="completed" and st.st_size!=item["output_bytes"]:issue=issue or "size_mismatch"
+                elif not re.fullmatch(r"(?:[a-f0-9]{64}\\.(?:zip|lock)|\\.archive-[A-Za-z0-9_-]+\\.tmp)",key.rsplit("/",1)[-1]):issue=issue or "unexpected_tool_archive"
         if category=="transcode_temp":
             batch=task_rows.get(fields["task_id"])
             if batch is None:issue=issue or "orphan_transcode"

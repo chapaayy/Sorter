@@ -21,31 +21,32 @@ def list_work_queue(limit:int=100,offset:int=0,scope:str="active",request:Reques
         "active":""" WHERE (w.state IN ('queued','running','blocked') OR
                  (w.kind='reference_preparation' AND w.state IN ('failed','interrupted')))""",
         "history":""" WHERE w.state IN ('completed','completed_with_errors','stopped') OR
-                 (w.kind IN ('fo_processing','media_preparation','reference_deletion')
+                 (w.kind IN ('fo_processing','media_preparation','reference_deletion','tool_conversion')
                   AND w.state IN ('failed','interrupted'))""",
         "all":""
     }[scope]
     user=current_user(request)
     owner=owner_filter(user,"queue.view")
     shared=not user or is_owner(user) or has(user,"queue.shared")
-    clause="((coalesce(j.batch_id,w.media_batch_id) IS NOT NULL AND (%s::bigint IS NULL OR b.owner_id=%s)) OR (%s AND coalesce(j.batch_id,w.media_batch_id) IS NULL))"
+    from ...services.tool_jobs import admin as tools_admin
+    clause="((w.tool_job_id IS NOT NULL AND (%s OR t.owner_id=%s)) OR (w.tool_job_id IS NULL AND ((coalesce(j.batch_id,w.media_batch_id) IS NOT NULL AND (%s::bigint IS NULL OR b.owner_id=%s)) OR (%s AND coalesce(j.batch_id,w.media_batch_id) IS NULL))))"
     where=(" WHERE ("+where.removeprefix(" WHERE ")+") AND "+clause) if where else " WHERE "+clause
-    args=(owner,owner,shared)
+    args=(bool(user and tools_admin(user)),user["id"] if user else None,owner,owner,shared)
     direction="ASC" if scope=="active" else "DESC"
     with connect() as db:
-        total=db.execute("SELECT count(*) AS n FROM work_queue w LEFT JOIN jobs j ON j.id=w.fo_run_id LEFT JOIN batches b ON b.id=coalesce(j.batch_id,w.media_batch_id)"+where,args).fetchone()["n"]
+        total=db.execute("SELECT count(*) AS n FROM work_queue w LEFT JOIN jobs j ON j.id=w.fo_run_id LEFT JOIN batches b ON b.id=coalesce(j.batch_id,w.media_batch_id) LEFT JOIN tool_jobs t ON t.id=w.tool_job_id"+where,args).fetchone()["n"]
         entries=db.execute("""
-            SELECT w.seq,q.queue_position,q.blocked_ahead,w.kind,w.fo_run_id,w.reference_job_id,w.media_batch_id,w.reference_deletion_id,
+            SELECT w.seq,q.queue_position,q.blocked_ahead,w.kind,w.fo_run_id,w.reference_job_id,w.media_batch_id,w.reference_deletion_id,w.tool_job_id,
                    d.sam AS deletion_sam,d.reference_id AS deletion_photo_id,w.state,
                    w.created_at,w.started_at,w.finished_at,
-                   p.session_id,coalesce(w.media_total_count,p.total_count) AS total_count,
+                   p.session_id,coalesce(w.media_total_count,p.total_count,(SELECT count(*) FROM tool_files tf WHERE tf.job_id=w.tool_job_id)) AS total_count,
                    coalesce(w.media_completed_count,p.completed_count) AS completed_count,
                    coalesce(w.media_failed_count,p.failed_count) AS failed_count,
-                   coalesce(w.media_error,p.error,d.error) AS error,p.stop_requested,
+                   coalesce(w.media_error,p.error,d.error,t.error) AS error,coalesce(p.stop_requested,t.state='deleting') AS stop_requested,
                    coalesce(j.batch_id,w.media_batch_id) AS batch_id,j.snapshot->>'source' AS fo_source,
                    j.snapshot->'progress' AS fo_progress,j.snapshot->'selected_regions' AS fo_selected_regions,
                    w.media_progress_percent,w.media_eta_seconds,w.media_current_file,
-                   b.owner_id::text AS owner_id,b.display_name AS batch_name,b.delete_state AS batch_delete_state,
+                   coalesce(b.owner_id,t.owner_id)::text AS owner_id,coalesce(b.display_name,t.name) AS batch_name,b.delete_state AS batch_delete_state,
                    c.progress AS batch_deletion_progress,
                    (SELECT count(*)::integer FROM uploads photos
                      WHERE photos.batch_id=j.batch_id AND photos.kind='fo'
@@ -57,6 +58,7 @@ def list_work_queue(limit:int=100,offset:int=0,scope:str="active",request:Reques
             LEFT JOIN reference_deletion_tasks d ON d.id=w.reference_deletion_id
             LEFT JOIN jobs j ON j.id=w.fo_run_id
             LEFT JOIN batches b ON b.id=coalesce(j.batch_id,w.media_batch_id)
+            LEFT JOIN tool_jobs t ON t.id=w.tool_job_id
             LEFT JOIN cleanup_tasks c ON c.batch_id=b.id
             LEFT JOIN LATERAL (
                 SELECT u.id AS thumbnail_id

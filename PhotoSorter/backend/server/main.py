@@ -18,7 +18,7 @@ from .api.routes.library_notices import router as library_notices_router
 from .jobs import router as jobs_router
 from .security.access_policy import authorize
 from .services.update_gate import UpdateGate
-from .api.routes import updater,accounts
+from .api.routes import updater,accounts,tools
 from .api.routes import access_requests,admin_users,auth,batches,downloads,images,logs,models,results,site,storage,thumbnails,references,originals,system,processing_settings,regions
 
 @asynccontextmanager
@@ -64,5 +64,5 @@ app.add_middleware(UpdateGate)
 
 for router in (updater.router,auth.router,access_requests.router,admin_users.router,accounts.router,batches.router,uploads_router,reference_imports_router,work_queue_router,library_notices_router,jobs_router,
                models.router,results.router,images.router,downloads.router,
-               logs.router,storage.router,thumbnails.router,references.router,originals.router,system.router,processing_settings.router,regions.router,site.router):
+               logs.router,storage.router,thumbnails.router,references.router,originals.router,system.router,processing_settings.router,regions.router,tools.router,site.router):
     app.include_router(router)

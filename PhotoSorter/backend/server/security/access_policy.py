@@ -23,6 +23,16 @@ def authorize(user, method, path):
         action="results.zip" if path.startswith("/api/download/") else "results.media" if path.startswith("/api/images/") or path.endswith("/photos") else "results.view"
         if level(user,"results.view")!="none" and level(user,action)!="none":return
     if method=="GET" and path in ("/api/auth/storage","/api/auth/profile","/api/activity/own"):return
+    tool_id=r"[0-9a-fA-F-]{36}"
+    if path=="/api/tools/capabilities" and method=="GET":return
+    if path=="/api/tools/jobs" and method in ("GET","POST"):return
+    if re.fullmatch(rf"/api/tools/jobs/{tool_id}",path) and method in ("GET","DELETE"):return
+    if re.fullmatch(rf"/api/tools/jobs/{tool_id}/files/{tool_id}",path) and method in ("GET","PATCH"):return
+    if re.fullmatch(rf"/api/tools/jobs/{tool_id}/(?:retry|files/{tool_id}/finish)",path) and method=="POST":return
+    if re.fullmatch(rf"/api/tools/jobs/{tool_id}/(?:files/{tool_id}/)?download",path) and method in ("GET","HEAD"):return
+    if path=="/api/tools/settings" and method in ("GET","PATCH"):
+        from .route_permissions import require
+        return require(user,"storage.limits" if method=="GET" else "storage.configure")
     from .route_permissions import authorize_route
     return authorize_route(user,method,path)
 

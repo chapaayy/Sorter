@@ -34,7 +34,8 @@ def _busy(db,owner):
       UNION ALL SELECT 1 FROM storage_reservations WHERE owner_id=%s
       UNION ALL SELECT 1 FROM uploads u JOIN batches b ON b.id=u.batch_id WHERE b.owner_id=%s AND NOT u.finalized
       UNION ALL SELECT 1 FROM batches WHERE owner_id=%s AND auto_process_state='waiting' AND delete_state='active'
-      ) AS busy""",(owner,)*7).fetchone()["busy"]
+      UNION ALL SELECT 1 FROM tool_jobs WHERE owner_id=%s AND state IN ('uploading','queued','running','deleting','delete_failed')
+      ) AS busy""",(owner,)*8).fetchone()["busy"]
 
 def preview(owner):
     with connect() as db:
@@ -86,6 +87,8 @@ def request(actor,source,operation,recipient,confirmation):
         if operation!="delete":
             db.execute("UPDATE batches SET delete_state='transferring' WHERE owner_id=%s AND delete_state='active'",(source,))
         else:
+            from .tool_cleanup import request_owner_locked
+            request_owner_locked(db,source)
             # Publish the cancellation atomically with blocking the account.
             # An unrelated API reader may delay final removal, never this stop.
             for batch in db.execute("SELECT id FROM batches WHERE owner_id=%s AND delete_state IN ('active','delete_failed') ORDER BY id",(source,)).fetchall():
@@ -249,6 +252,8 @@ def _delete(row):
     for batch in active:
         if batch["delete_state"] in ("active","delete_failed"):cleanup.request(batch["id"])
     if active:return
+    from .tool_cleanup import owner_pending
+    if owner_pending(source):return
     # All batch trees were removed by existing cleanup. Remove only canonical
     # derived owner previews, never shared or unknown files.
     with connect() as db:

@@ -46,7 +46,7 @@ def insert_fo(db,run_id):
 
 def entries(db):
     return db.execute("""
-        SELECT seq,kind,fo_run_id,reference_job_id,media_batch_id,reference_deletion_id,state,created_at,
+        SELECT seq,kind,fo_run_id,reference_job_id,media_batch_id,reference_deletion_id,tool_job_id,state,created_at,
                started_at,finished_at FROM work_queue ORDER BY seq
     """).fetchall()
 
@@ -59,13 +59,25 @@ def claim_next(db):
     """).fetchone():
         return None
     row=db.execute("""
-        SELECT seq,kind,fo_run_id,reference_job_id,media_batch_id,reference_deletion_id,state FROM work_queue
+        SELECT seq,kind,fo_run_id,reference_job_id,media_batch_id,reference_deletion_id,tool_job_id,state FROM work_queue
         WHERE state='queued' OR
           (kind='reference_preparation' AND state IN ('failed','interrupted','blocked'))
         ORDER BY seq FOR UPDATE LIMIT 1
     """).fetchone()
     if row is None or row["state"]!="queued":
         return None
+    if row["kind"]=="tool_conversion":
+        job=db.execute("SELECT state FROM tool_jobs WHERE id=%s FOR UPDATE",(row["tool_job_id"],)).fetchone()
+        if not job or job["state"]!="queued":
+            db.execute("UPDATE work_queue SET state='stopped',finished_at=now() WHERE seq=%s",(row["seq"],))
+            return None
+        db.execute("UPDATE tool_jobs SET state='running',updated_at=now() WHERE id=%s",(row["tool_job_id"],))
+        db.execute("""UPDATE work_queue SET state='running',started_at=coalesce(started_at,now()),
+            media_total_count=(SELECT count(*) FROM tool_files WHERE job_id=%s),
+            media_completed_count=(SELECT count(*) FROM tool_files WHERE job_id=%s AND state='completed'),
+            media_failed_count=(SELECT count(*) FROM tool_files WHERE job_id=%s AND state='failed') WHERE seq=%s""",
+            (row["tool_job_id"],row["tool_job_id"],row["tool_job_id"],row["seq"]))
+        return {"kind":"tool_conversion","id":row["tool_job_id"],"seq":row["seq"]}
     if row["kind"]=="media_preparation":
         db.execute("UPDATE work_queue SET state='running',started_at=now() WHERE seq=%s",(row["seq"],))
         return {"kind":"media_preparation","id":row["media_batch_id"],"seq":row["seq"]}
@@ -189,6 +201,10 @@ def mark_interrupted(db):
           AND p.state='interrupted' AND s.preparation_state='running'
     """)
     db.execute("DELETE FROM batch_operations WHERE kind='media_prepare'")
+    # Tools retain the durable per-file journal and their original FIFO position.
+    db.execute("UPDATE work_queue w SET state='stopped',finished_at=now() FROM tool_jobs t WHERE w.tool_job_id=t.id AND w.state='running' AND t.state IN ('deleting','delete_failed')")
+    db.execute("UPDATE tool_jobs SET state='queued',current_file=NULL,eta_seconds=NULL,updated_at=now() WHERE state='running'")
+    db.execute("UPDATE work_queue SET state='queued',started_at=NULL,finished_at=NULL,media_eta_seconds=NULL WHERE kind='tool_conversion' AND state='running'")
     # Reference deletion is atomic; an interrupted task can be safely retried.
     db.execute("""UPDATE work_queue SET state='queued',started_at=NULL,finished_at=NULL
         WHERE kind='reference_deletion' AND state='running'""")

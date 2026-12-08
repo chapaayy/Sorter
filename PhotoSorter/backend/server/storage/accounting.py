@@ -30,6 +30,12 @@ def missing_keys():
         '{batch_uuid}',b.id::text),'{run_id}',j.id)
       FROM jobs j JOIN batches b ON b.id=j.batch_id
       WHERE b.delete_state='active' AND j.snapshot->'models'->'megaloc'->>'status'='completed'
+      UNION SELECT 'app/temporary/tools/'||t.id::text||'/outputs/'||f.id::text||'.'||f.target_ext
+      FROM tool_files f JOIN tool_jobs t ON t.id=f.job_id
+      WHERE f.state='completed' AND t.state IN ('queued','running','completed','completed_with_errors')
+      UNION SELECT 'app/temporary/tools/'||t.id::text||'/originals/'||f.id::text||'.'||f.source_ext
+      FROM tool_files f JOIN tool_jobs t ON t.id=f.job_id
+      WHERE f.state IN ('ready','failed') AND t.state IN ('uploading','queued','running','completed_with_errors')
       UNION SELECT r.path FROM storage_result_issues r JOIN jobs j ON j.id=r.run_id
       JOIN batches b ON b.id=j.batch_id WHERE b.delete_state='active' AND r.issue='missing_result_media'
     ), missing AS (
@@ -44,6 +50,7 @@ def temporary_operations(db,limit=100):
     rows=db.execute("""WITH operations AS (
       SELECT category,owner_id,batch_id,run_id,
         CASE
+          WHEN starts_with(path,'app/temporary/tools/') THEN array_to_string((string_to_array(path,'/'))[1:4],'/')
           WHEN starts_with(path,'app/temporary/uploads/') THEN array_to_string((string_to_array(path,'/'))[1:5],'/')
           WHEN starts_with(path,'app/temporary/archives/results/') OR starts_with(path,'app/temporary/scratch/')
             THEN array_to_string((string_to_array(path,'/'))[1:5],'/')

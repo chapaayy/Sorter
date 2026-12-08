@@ -44,7 +44,15 @@ def _receipt_rows(db):
       UNION ALL SELECT 'reference_upload',NULL,f.declared_size,f.received,
        'app/temporary/uploads/references/'||f.session_id::text||'/'||f.upload_id::text||'.part'
       FROM reference_import_files f JOIN reference_import_sessions s ON s.id=f.session_id
-      WHERE f.state='pending' AND s.upload_state='uploading' AND (f.storage_admitted OR f.received>0)""").fetchall()
+      WHERE f.state='pending' AND s.upload_state='uploading' AND (f.storage_admitted OR f.received>0)
+      UNION ALL SELECT 'tool_upload',t.owner_id,f.declared_size,f.received,
+       'app/temporary/tools/'||t.id::text||'/originals/'||f.id::text||'.'||f.source_ext
+      FROM tool_files f JOIN tool_jobs t ON t.id=f.job_id
+      WHERE f.state='uploading' AND t.state IN ('uploading','deleting','delete_failed')
+      UNION ALL SELECT 'tool_output',t.owner_id,f.output_limit,f.output_limit,
+       'app/temporary/tools/'||t.id::text||'/staging/'||f.id::text||'.'||f.target_ext
+      FROM tool_files f JOIN tool_jobs t ON t.id=f.job_id
+      WHERE f.state IN ('uploading','ready','publishing') AND t.state IN ('uploading','queued','running','deleting','delete_failed')""").fetchall()
 
 def counters(db):
     """Fresh DB evidence, not the periodic UI snapshot. Credits are bounded by
@@ -62,7 +70,7 @@ def counters(db):
         "SELECT path,physical_bytes FROM storage_accounted_files WHERE scope='temporary' AND path=ANY(%s)",(exact_keys,))}
     for row in pending:
         amount=rounded(row["declared_size"])
-        row.update(requested_bytes=amount,temporary_bytes=amount,personal_bytes=amount if row["owner_id"] is not None else 0,
+        row.update(requested_bytes=amount,temporary_bytes=amount,personal_bytes=amount if row["kind"]=="fo_upload" and row["owner_id"] is not None else 0,
                    work_tree=False,publish_keys=[])
     # Match only an operation's private path, never its enclosing shared cache.
     # Paths may have changed since the snapshot; stale credits are conservative.
