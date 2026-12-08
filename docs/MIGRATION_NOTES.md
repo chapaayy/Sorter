@@ -31,3 +31,7 @@ Stage 3 не добавляет таблицы или миграционные S
 ## Stage 4 — additive heartbeat
 
 `0007_service_heartbeat.sql` создаёт `service_heartbeats(service PRIMARY KEY, instance_id UUID, seen_at TIMESTAMPTZ)` и индекс по seen_at. Не удаляет и не изменяет старые rows, credentials, uploads, runs, результирующие manifests. Миграция идемпотентна, применяется в той же транзакции что предыдущие миграции. Парсер `migration_runner.py` теперь пропускает полные строки `-- SQL comment` до разделения на `;`, чтобы пунктуация комментариев не исполнялась как SQL. Как прежде, процедурные SQL-блоки не поддерживаются.
+
+## Tools (0037–0038)
+
+Добавляются `tool_jobs`, `tool_files`, `tool_settings`, связь и ограничения `work_queue.tool_job_id`, поле `tool_files.source_format`. Старые записи не удаляются, сервисы не добавляются. Требуется штатное применение миграций до запуска нового API/worker; сохранить резервную копию БД и данных. [Подробнее](TOOLS_CONVERSION.md).

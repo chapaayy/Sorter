@@ -180,3 +180,7 @@
 
 При регистрации нового `POST /api/runs` или автостарта сервер читает `min_match_score` из БД **однократно** и сохраняет в снимок запуска. Воркер использует для каждой ФО её сходство с SAM, выбранным её группой, а не среднее по группе. Если оно строго меньше порога, фото попадает в `_Неопределено`; `reason`, `match_score` и диагностические кандидаты остаются в манифесте. Для видео используется результат голосования кадров. Порог ноль исключает фильтрацию и не меняет старый выход. Старые задания и результаты не пересчитываются.
 
+
+## Tools — `/api/tools`
+
+Авторизованные endpoints: GET `/profiles`, GET/POST `/conversion`, GET/DELETE `/conversion/{job_id}`, GET/PATCH `/conversion/{job_id}/uploads/{file_id}` (PATCH: `Upload-Offset`, raw block ≤16 МиБ; GET `checksum=true` — SHA-256 принятых блоков), POST `/conversion/{job_id}/uploads/{file_id}/finish`, POST `/conversion/{job_id}/retry`, GET/HEAD `/conversion/{job_id}/download` и `/conversion/{job_id}/files/{file_id}`. GET/PATCH `/retention` — только администратор, 1–720 часов. POST creation фиксирует UUID, photo/video профили и manifest `{id,filename,kind,size}`. Доступ к чужому UUID — 404; состояние/смещение несовместимо — 409; превышение резерва диска — 507. Подробнее: [Tools](TOOLS_CONVERSION.md).
