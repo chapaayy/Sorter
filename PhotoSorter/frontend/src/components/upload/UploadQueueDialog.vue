@@ -8,9 +8,8 @@ import UploadDialog from './UploadDialog.vue'
 
 const upload=useUploadCenterStore()
 const confirmCancel=ref<number|null>(null)
-function confirm(id:number){
-  upload.cancel(id)
-  confirmCancel.value=null
+async function confirm(id:number){
+  try{await upload.cancel(id);confirmCancel.value=null}catch{/* row displays error */}
 }
 </script>
 
@@ -42,7 +41,7 @@ function confirm(id:number){
           <div v-if="row.error" class="alert error" role="alert">{{row.error}}</div>
         </template>
         <div v-if="confirmCancel===row.id" class="stack-sm">
-          <p class="meta">Передача остановится. Уже переданные файлы не удалятся, их можно будет докачать позже.</p>
+          <p class="meta">{{row.kind==='tools'?'Передача остановится. Все файлы задания будут полностью удалены.':'Передача остановится. Уже переданные файлы не удалятся, их можно будет докачать позже.'}}</p>
           <div class="row wrap">
             <UiButton small kind="danger" @click="confirm(row.id)">Да, отменить</UiButton>
             <UiButton small @click="confirmCancel=null">Оставить</UiButton>
@@ -53,7 +52,7 @@ function confirm(id:number){
           <UiButton v-if="row.status==='paused'||row.status==='failed'" small kind="primary" @click="upload.continueUpload(row.id)">
             {{row.status==='failed'?'Повторить':'Продолжить'}}
           </UiButton>
-          <UiButton v-if="row.status==='waiting'" small @click="upload.cancel(row.id)">Убрать из очереди</UiButton>
+          <UiButton v-if="row.status==='waiting'" small @click="row.kind==='tools'?confirmCancel=row.id:confirm(row.id)">Убрать из очереди</UiButton>
           <UiButton v-else-if="row.status!=='cancelling'" small @click="confirmCancel=row.id">Отменить загрузку</UiButton>
         </div>
       </li>

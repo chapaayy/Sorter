@@ -1,5 +1,7 @@
 import {defineStore} from 'pinia'
 import {computed,ref,shallowRef} from 'vue'
+import {toolsApi} from '../api/tools'
+import {transferTools} from '../utils/toolTransfer'
 import {createFoTransfer,transferRecovery} from '../utils/foTransfer'
 import {transferReferences} from '../utils/referenceTransfer'
 import {errorText} from '../utils/format'
@@ -40,7 +42,7 @@ export const useUploadCenterStore=defineStore('upload-center',()=>{
   }
   function complete(completion:UploadCompletion){lastCompleted.value=completion}
   function enqueue(source:UploadSource){
-    const target=source.kind==='recovery'?source.source.batchId:source.kind==='fo'?source.resumeBatchId:undefined
+    const target=source.kind==='tools'?source.jobId:source.kind==='recovery'?source.source.batchId:source.kind==='fo'?source.resumeBatchId:undefined
     if(target&&isBatchScheduled(target)){
       showQueue()
       return
@@ -48,7 +50,10 @@ export const useUploadCenterStore=defineStore('upload-center',()=>{
     const id=++serial
     const base={id,status:'waiting' as const,error:'',phase:'',completed:0,sentBytes:0}
     let row:UploadRow
-    if(source.kind==='fo'){
+    if(source.kind==='tools'){
+      row={...base,kind:'tools',name:'Перекодирование файлов',totalBytes:source.manifest.reduce((n,f)=>n+f.size,0),totalFiles:source.manifest.length,batchId:source.jobId}
+      runners.set(id,context=>transferTools(source,context))
+    }else if(source.kind==='fo'){
       const totalBytes=source.entries.reduce((sum,e)=>sum+e.file.size,0)
       row={...base,kind:'fo',name:source.name,totalBytes,totalFiles:source.entries.length,batchId:target}
       runners.set(id,createFoTransfer(source))
@@ -96,7 +101,7 @@ export const useUploadCenterStore=defineStore('upload-center',()=>{
     }finally{
       if(attempt===active){
         attempt=null
-        if(active.cancelled)discard(row.id)
+        if(active.cancelled&&row.kind!=='tools')discard(row.id)
         void runNext()
       }
     }
@@ -113,9 +118,21 @@ export const useUploadCenterStore=defineStore('upload-center',()=>{
     row.status='waiting'
     void runNext()
   }
-  function cancel(id:number){
+  async function cancel(id:number){
     const row=rows.value.find(row=>row.id===id)
     if(!row)return
+    if(row.kind==='tools'){
+      if(attempt?.id===id){attempt.cancelled=true;attempt.controller.abort()}
+      row.status='cancelling'
+      try{
+        if(row.batchId)await toolsApi.remove(row.batchId)
+        discard(id)
+      }catch(e){
+        row.status='failed';row.error=errorText(e)
+        throw e
+      }finally{void runNext()}
+      return
+    }
     if(attempt?.id===id){
       attempt.cancelled=true
       row.status='cancelling'

@@ -1,9 +1,11 @@
+import type {ToolTransferSource} from '../utils/toolTransfer'
 import type {PendingUpload,MediaProfile} from './api'
 import type {ReferenceReview} from './referenceTransfer'
 import type {UploadEntry} from '../utils/upload'
 
 export type RecoverySource={batchId:string;item:PendingUpload;file:File}
 export type UploadSource=
+  |ToolTransferSource
   |{kind:'fo';name:string;entries:readonly UploadEntry[];autoProcess:boolean;threshold:number;regions?:string[];profile?:MediaProfile;reportDateMode?:'manual'|'processing';reportDate?:string|null;resumeBatchId?:string}
   |{kind:'recovery';source:RecoverySource}
   |{kind:'references';name:string;review:ReferenceReview;success:string}
@@ -18,5 +20,5 @@ export type UploadContext={
 }
 export type UploadStatus='waiting'|'running'|'pausing'|'paused'|'failed'|'cancelling'
 export interface UploadRow extends UploadProgress{
-  id:number;name:string;kind:'fo'|'references';status:UploadStatus;error:string;batchId?:string;recovery?:boolean
+  id:number;name:string;kind:'fo'|'references'|'tools';status:UploadStatus;error:string;batchId?:string;recovery?:boolean
 }
