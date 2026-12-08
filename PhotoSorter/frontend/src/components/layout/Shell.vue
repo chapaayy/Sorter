@@ -13,6 +13,7 @@ const links=[
   {to:'/references',label:'Образцы',icon:'references'},
   {to:'/queue',label:'Очередь',icon:'queue'},
   {to:'/results',label:'Результаты',icon:'results'},
+  {to:'/tools',label:'Инструменты',icon:'tools'},
   {to:'/logs',label:'Логи',icon:'logs'},
   {to:'/admin',label:'Администрирование',icon:'users'},
   {to:'/settings',label:'Настройки',icon:'settings'}
@@ -38,7 +39,7 @@ const title=()=>links.find(link=>route.path.startsWith(link.to))?.label||'Фот
       </div>
       <div class="nav-caption">РАБОЧЕЕ ПРОСТРАНСТВО</div>
       <nav class="nav-links" aria-label="Разделы">
-        <RouterLink v-for="link in links.filter(item=>session.isOwner?!['/settings','/admin'].includes(item.to):item.to==='/results')" :key="link.to" :to="link.to"
+        <RouterLink v-for="link in links.filter(item=>session.isOwner?!['/settings','/admin'].includes(item.to):['/results','/tools'].includes(item.to))" :key="link.to" :to="link.to"
           class="nav-link" :aria-label="link.label"
           :title="sidebar.collapsed?link.label:undefined">
           <span class="nav-icon" aria-hidden="true"><UiIcon :name="link.icon"/></span>
@@ -78,6 +79,6 @@ const title=()=>links.find(link=>route.path.startsWith(link.to))?.label||'Фот
       </header>
       <main class="content"><slot/></main>
     </section>
-    <UploadCenter v-if="session.isOwner"/>
+    <UploadCenter/>
   </div>
 </template>

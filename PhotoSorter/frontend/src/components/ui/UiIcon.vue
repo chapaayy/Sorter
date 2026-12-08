@@ -1,5 +1,5 @@
 <script setup lang="ts">
-defineProps<{name:'photos'|'references'|'processing'|'queue'|'results'|'logs'|'settings'|'users'|'menu'|'sidebar-collapse'|'sidebar-expand'|'eye'|'eye-off';size?:number}>()
+defineProps<{name:'photos'|'references'|'processing'|'queue'|'results'|'tools'|'logs'|'settings'|'users'|'menu'|'sidebar-collapse'|'sidebar-expand'|'eye'|'eye-off';size?:number}>()
 </script>
 
 <template>
@@ -25,6 +25,9 @@ defineProps<{name:'photos'|'references'|'processing'|'queue'|'results'|'logs'|'s
     </template>
     <template v-else-if="name==='results'">
       <rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 12 3 3 5-6"/>
+    </template>
+    <template v-else-if="name==='tools'">
+      <path d="M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4"/>
     </template>
     <template v-else-if="name==='logs'">
       <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M12 15h5"/>
