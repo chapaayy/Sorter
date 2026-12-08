@@ -11,7 +11,7 @@ function checkReceipt(status:ToolReceipt,file:File){
   if(status.size!==file.size||!Number.isSafeInteger(status.offset)||status.offset<0||status.offset>file.size)
     throw new Error('Файл или смещение не соответствует манифесту')
 }
-async function checkPrefix(status:ToolReceipt,file:File,signal:AbortSignal){
+async function checkPrefix(status:ToolReceipt,file:File,signal:AbortSignal,cache:Map<number,string>){
   if(status.finalized)return
   if(!status.offset)return
   if(!crypto.subtle||status.chunk_hashes.length!==Math.ceil(status.offset/UPLOAD_CHUNK_BYTES))
@@ -19,11 +19,16 @@ async function checkPrefix(status:ToolReceipt,file:File,signal:AbortSignal){
   let offset=0
   for(const expected of status.chunk_hashes){
     if(signal.aborted)throw new DOMException('Загрузка остановлена','AbortError')
-    const data=await file.slice(offset,Math.min(offset+UPLOAD_CHUNK_BYTES,status.offset)).arrayBuffer()
-    const digest=await crypto.subtle.digest('SHA-256',data)
-    const hex=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')
+    const end=Math.min(offset+UPLOAD_CHUNK_BYTES,status.offset)
+    let hex=cache.get(offset)
+    if(!hex){
+      const data=await file.slice(offset,end).arrayBuffer()
+      const digest=await crypto.subtle.digest('SHA-256',data)
+      hex=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')
+      cache.set(offset,hex)
+    }
     if(hex!==expected)throw new Error('Выбран другой исходный файл: '+file.name)
-    offset+=data.byteLength
+    offset=end
   }
   if(offset!==status.offset)throw new Error('Неполный журнал частей')
 }
@@ -50,27 +55,39 @@ export function createToolTransfer(source:ToolUpload){
           if(state.state==='waiting')waiting.add(i);else waiting.delete(i)
           publish()
         })
-        let status=await send(()=>toolsApi.receipt(jobId,entry.id,signal))
+        const hashes=new Map<number,string>()
+        // The manifest is already the authoritative receipt for a new file.
+        // Query status on resume/conflict, not before every fresh upload.
+        let status:ToolReceipt=record.state==='uploading'&&record.received===0
+          ?{size:record.declared_size,offset:0,finalized:false,chunk_hashes:[]}
+          :await send(()=>toolsApi.receipt(jobId,entry.id,signal))
         checkReceipt(status,file)
-        if(!status.finalized)await checkPrefix(status,file,signal)
-        let offset=status.offset
+        await checkPrefix(status,file,signal,hashes)
+        let offset=status.offset,repairs=0
         amounts[i]=status.finalized?file.size:offset;publish()
-        while(!status.finalized&&offset<file.size){
-          try{
-            const next=await send(()=>toolsApi.append(jobId,entry.id,offset,file.slice(offset,offset+UPLOAD_CHUNK_BYTES),signal))
-            if(!Number.isSafeInteger(next.offset)||next.offset<=offset||next.offset>file.size)throw new Error('Некорректное смещение сервера')
-            offset=next.offset
-          }catch(e){
-            if(signal.aborted||!(e instanceof ApiError)||e.status!==409)throw e
-            status=await send(()=>toolsApi.receipt(jobId,entry.id,signal))
-            checkReceipt(status,file)
-            if(!status.finalized&&status.offset<=offset)throw e
-            await checkPrefix(status,file,signal)
-            offset=status.offset
-          }
+        const reconcile=async(error:unknown)=>{
+          if(signal.aborted||!(error instanceof ApiError)||error.status!==409)throw error
+          const next=await send(()=>toolsApi.receipt(jobId,entry.id,signal))
+          checkReceipt(next,file)
+          if(!next.finalized&&next.offset===offset)throw error
+          if(next.offset<offset&&++repairs>3)throw new Error('Не удалось восстановить загрузку: '+file.name)
+          await checkPrefix(next,file,signal,hashes)
+          status=next;offset=next.offset
           amounts[i]=status.finalized?file.size:offset;publish()
         }
-        if(!status.finalized)await send(()=>toolsApi.finish(jobId,entry.id,signal))
+        while(!status.finalized){
+          if(signal.aborted)throw new DOMException('Загрузка остановлена','AbortError')
+          if(offset===file.size){
+            try{await send(()=>toolsApi.finish(jobId,entry.id,signal));break}
+            catch(e){await reconcile(e);continue}
+          }
+          const end=Math.min(offset+UPLOAD_CHUNK_BYTES,file.size)
+          try{
+            const next=await send(()=>toolsApi.append(jobId,entry.id,offset,file.slice(offset,end),signal))
+            if(next.offset!==end)throw new Error('Некорректное смещение сервера')
+            offset=next.offset;amounts[i]=offset;publish()
+          }catch(e){await reconcile(e)}
+        }
         done.add(i);amounts[i]=file.size
       }finally{active.delete(i);waiting.delete(i);publish()}
     },{haltAfterFailuresWithoutSuccess:Math.min(3,parallel)})

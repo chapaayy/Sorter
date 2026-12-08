@@ -39,3 +39,5 @@
 ## Tools
 
 В общей FIFO `tool_conversion` занимает один слот. Worker применяет прежнюю CPU affinity/лимит «Обработка», FFmpeg наследует cpuset и ограничение потоков. Фото/видео задания обрабатываются последовательно по файлам. Прогресс по завершённым файлам и фактическому времени видео; ETA не выдумывается при отсутствии измеримых данных. Загрузка использует существующую browser concurrency; операции записи сериализуются admission lock на bounded chunk. Характеристики под нагрузкой ещё не измерены.
+
+Tools upload: 16 MiB PATCH reuses FO `_append_chunk`/`writing_part`; no per-block fsync, no global admission lock over hash or data write. Receipt and exact registry update remain atomic; tools-only observation skips unrelated metadata lookups. Finalization verifies SHA-256 chunk journal and syncs file/directories outside FIFO/admission. Network/host settings and FO/reference upload behavior unchanged. Runtime throughput not measured.

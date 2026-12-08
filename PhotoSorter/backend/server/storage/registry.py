@@ -105,29 +105,35 @@ def observe(db,root,keys,generation=None,onerror=lambda:None):
     if missing:db.execute("DELETE FROM storage_files WHERE path=ANY(%s)",(missing,))
     if unreadable:db.execute("UPDATE storage_files SET issue='unreadable' WHERE path=ANY(%s)",(unreadable,))
     if not pending:return 0
-    tasks=[p[4]["task_id"] for p in pending if p[2]=="transcode_temp"]
-    task_rows={str(r["id"]):str(r["batch_id"]) for r in db.execute("SELECT id,batch_id FROM uploads WHERE kind='fo' AND id=ANY(%s::uuid[])",(tasks,))}
-    batches={p[4]["batch_uuid"] for p in pending if "batch_uuid" in p[4]}
-    batches.update(task_rows.values())
-    runs={p[4]["run_id"] for p in pending if "run_id" in p[4]}
-    run_rows={r["id"]:r for r in db.execute("SELECT j.id,j.batch_id,b.owner_id FROM jobs j JOIN batches b ON b.id=j.batch_id WHERE j.id=ANY(%s)",(list(runs),))}
-    batches.update(str(r["batch_id"]) for r in run_rows.values())
-    batch_rows={str(r["id"]):r["owner_id"] for r in db.execute("SELECT id,owner_id FROM batches WHERE id=ANY(%s::uuid[])",(list(batches),))}
-    owner_ids={int(p[4]["user_id"]) for p in pending if "user_id" in p[4]}
-    owners={r["id"] for r in db.execute("SELECT id FROM users WHERE id=ANY(%s::bigint[])",(list(owner_ids),))}
-    uploads={str(r["id"]):r for r in db.execute("SELECT id,batch_id,target_path,media_output_path,declared_size,received,finalized FROM uploads WHERE kind='fo' AND id=ANY(%s::uuid[])",([p[4]["upload_uuid"] for p in pending if "upload_uuid" in p[4] and p[2] in ("fo_original","fo_normalized","fo_upload_part")],))}
-    hashes=[p[4]["sha256"] for p in pending if p[2]=="reference_object"]
-    refs={r["source_hash"]:r["declared_size"] for r in db.execute("SELECT source_hash,declared_size FROM reference_physical_objects WHERE source_hash=ANY(%s)",(hashes,))}
-    embeddings={(r["source_hash"],r["model_signature"]):r["cache_path"] for r in db.execute(
-        "SELECT source_hash,model_signature,cache_path FROM reference_cache WHERE source_hash=ANY(%s)",
-        ([p[4]["sha256"] for p in pending if p[2]=="reference_embedding"],))}
-    ref_parts={(str(r["session_id"]),str(r["upload_id"])) for r in db.execute(
-        "SELECT session_id,upload_id FROM reference_import_files WHERE upload_id=ANY(%s::uuid[])",
-        ([p[4]["upload_uuid"] for p in pending if p[2]=="reference_upload_part"],))}
+    if all(p[2].startswith("tool_") for p in pending):
+        # Tool receipts need no FO, reference, model or account-path lookups.
+        # Avoid their empty SQL round trips under the global admission lock.
+        task_rows=run_rows=batch_rows=uploads=refs=embeddings={}
+        owners=ref_parts=set()
+    else:
+        tasks=[p[4]["task_id"] for p in pending if p[2]=="transcode_temp"]
+        task_rows={str(r["id"]):str(r["batch_id"]) for r in db.execute("SELECT id,batch_id FROM uploads WHERE kind='fo' AND id=ANY(%s::uuid[])",(tasks,))}
+        batches={p[4]["batch_uuid"] for p in pending if "batch_uuid" in p[4]}
+        batches.update(task_rows.values())
+        runs={p[4]["run_id"] for p in pending if "run_id" in p[4]}
+        run_rows={r["id"]:r for r in db.execute("SELECT j.id,j.batch_id,b.owner_id FROM jobs j JOIN batches b ON b.id=j.batch_id WHERE j.id=ANY(%s)",(list(runs),))}
+        batches.update(str(r["batch_id"]) for r in run_rows.values())
+        batch_rows={str(r["id"]):r["owner_id"] for r in db.execute("SELECT id,owner_id FROM batches WHERE id=ANY(%s::uuid[])",(list(batches),))}
+        owner_ids={int(p[4]["user_id"]) for p in pending if "user_id" in p[4]}
+        owners={r["id"] for r in db.execute("SELECT id FROM users WHERE id=ANY(%s::bigint[])",(list(owner_ids),))}
+        uploads={str(r["id"]):r for r in db.execute("SELECT id,batch_id,target_path,media_output_path,declared_size,received,finalized FROM uploads WHERE kind='fo' AND id=ANY(%s::uuid[])",([p[4]["upload_uuid"] for p in pending if "upload_uuid" in p[4] and p[2] in ("fo_original","fo_normalized","fo_upload_part")],))}
+        hashes=[p[4]["sha256"] for p in pending if p[2]=="reference_object"]
+        refs={r["source_hash"]:r["declared_size"] for r in db.execute("SELECT source_hash,declared_size FROM reference_physical_objects WHERE source_hash=ANY(%s)",(hashes,))}
+        embeddings={(r["source_hash"],r["model_signature"]):r["cache_path"] for r in db.execute(
+            "SELECT source_hash,model_signature,cache_path FROM reference_cache WHERE source_hash=ANY(%s)",
+            ([p[4]["sha256"] for p in pending if p[2]=="reference_embedding"],))}
+        ref_parts={(str(r["session_id"]),str(r["upload_id"])) for r in db.execute(
+            "SELECT session_id,upload_id FROM reference_import_files WHERE upload_id=ANY(%s::uuid[])",
+            ([p[4]["upload_uuid"] for p in pending if p[2]=="reference_upload_part"],))}
     tool_ids=list({p[4]["session_uuid"] for p in pending if p[2].startswith("tool_")})
     tool_jobs={str(r["id"]):r for r in db.execute("SELECT id,owner_id,state FROM tool_jobs WHERE id=ANY(%s::uuid[])",(tool_ids,))} if tool_ids else {}
     tool_file_ids=[p[4]["upload_uuid"] for p in pending if p[2].startswith("tool_") and "upload_uuid" in p[4]]
-    tool_files={str(r["id"]):r for r in db.execute("SELECT f.* FROM tool_files f WHERE f.id=ANY(%s::uuid[])",(tool_file_ids,))} if tool_file_ids else {}
+    tool_files={str(r["id"]):r for r in db.execute("SELECT id,job_id,source_ext,target_ext,state,output_bytes,declared_size,received FROM tool_files WHERE id=ANY(%s::uuid[])",(tool_file_ids,))} if tool_file_ids else {}
     values=[]
     for key,st,category,scope,fields,issue,kind in pending:
         user=int(fields["user_id"]) if "user_id" in fields else None

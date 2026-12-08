@@ -165,31 +165,150 @@ def transfer_status(user,job_id,file_id):
         return {'size':row['declared_size'],'offset':row['received'],'finalized':row['state']!='uploading',
             'chunk_hashes':row['chunk_hashes'] if row['state']=='uploading' else []}
 
+def _pin_upload(db,stack,user,job_id,file_id):
+    """Pin a known job under its row lock, then release SQL before disk IO.
+
+    The shared job pin protects against cleanup; the existing per-part kernel
+    lock serializes writers and finalization across API processes.
+    """
+    actor(db,user)
+    job=access(db,user,job_id,lock=True,own=True)
+    row=file_row(db,job_id,file_id)
+    if job['state'] not in ACTIVE+FINAL:raise HTTPException(409,'Задание недоступно')
+    if row['state']!='uploading':return row,None
+    if job['state']!='uploading':raise HTTPException(409,'Загрузка закрыта')
+    source,_,_=storage.paths(job_id,row)
+    stack.enter_context(storage.pin(job_id))
+    # Create once, before the file lock; never truncate an existing part here.
+    with parent_fd(storage.ROOT,storage.relative(source),create=True) as (parent,leaf):
+        try:fd=os.open(leaf,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent)
+        except FileExistsError:pass
+        else:os.close(fd)
+    db.commit()
+    from ..storage.upload_part_lock import writing_part
+    try:stack.enter_context(writing_part(storage.ROOT,source))
+    except FileNotFoundError:
+        # A concurrent finish may have published and removed the source.
+        row=file_row(db,job_id,file_id)
+        if row['state']!='uploading':return row,None
+        raise HTTPException(409,'Временный файл отсутствует')
+    return row,source
+
+
+def _upload_snapshot(db,user,job_id,file_id):
+    actor(db,user)
+    job=access(db,user,job_id,own=True)
+    row=file_row(db,job_id,file_id)
+    if job['state'] not in ACTIVE+FINAL:raise HTTPException(409,'Задание недоступно')
+    if row['state']=='uploading' and job['state']!='uploading':raise HTTPException(409,'Загрузка закрыта')
+    configured=admission.policy(db)['disk_reserve_bytes']
+    db.commit()
+    return row,configured
+
+
+def _open_part(source):
+    from contextlib import contextmanager
+    import stat
+    @contextmanager
+    def opened():
+        with parent_fd(storage.ROOT,storage.relative(source)) as (parent,leaf):
+            fd=os.open(leaf,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=parent)
+            with os.fdopen(fd,'r+b') as out:
+                info=os.fstat(out.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
+                    raise HTTPException(409,'Некорректная исходная часть')
+                yield out,parent
+    return opened()
+
+
+def _verified_prefix(out,row):
+    """Only on recovery/finalization: find the last complete matching chunk."""
+    out.seek(0)
+    offset=0
+    hashes=[]
+    for expected in row['chunk_hashes']:
+        length=min(CHUNK,row['declared_size']-offset)
+        if length<=0 or offset+length>row['received']:break
+        data=out.read(length)
+        if len(data)!=length or hashlib.sha256(data).hexdigest()!=expected:break
+        offset+=length
+        hashes.append(expected)
+    return offset,hashes
+
+
+def _record_receipt(db,user,job_id,file_id,row,source,received,hashes,*,replace=False,ready=False):
+    """Short global transaction: durable receipt and exact registry handoff.
+
+    No hashing, data writes, fsync or wait for a filesystem lease under this lock.
+    """
+    if ready:fifo(db)
+    admission.lock(db);actor(db,user)
+    job=access(db,user,job_id,lock=True,own=True)
+    current=file_row(db,job_id,file_id,lock=True)
+    if job['state']!='uploading' or current['state']!='uploading' or current['received']!=row['received']:
+        raise HTTPException(409,'Загрузка закрыта или смещение изменилось')
+    if ready:
+        db.execute("UPDATE tool_files SET state='ready' WHERE id=%s",(file_id,))
+    elif replace:
+        db.execute("UPDATE tool_files SET received=%s,chunk_hashes=%s WHERE id=%s",(received,Jsonb(hashes),file_id))
+    else:
+        db.execute("UPDATE tool_files SET received=%s,chunk_hashes=chunk_hashes||%s WHERE id=%s",(received,Jsonb(hashes),file_id))
+    db.execute("UPDATE tool_jobs SET updated_at=now() WHERE id=%s",(job_id,))
+    # Same exact-path handoff as FO; avoid reacquiring an already held lock.
+    from ..storage.reservations import sync_paths
+    from ..storage.registry import key_for,note
+    sync_paths(db,[key_for(source)])
+    note([source],db=db)
+    if ready and not db.execute("SELECT 1 FROM tool_files WHERE job_id=%s AND state='uploading' LIMIT 1",(job_id,)).fetchone():
+        enqueue(db,job_id)
+    db.commit()
+
+
+def _repair(db,user,job_id,file_id,row,source,received,hashes):
+    # Truncate under the per-file lease, not under admission. If the SQL commit
+    # fails, the next request can repeat recovery from the unchanged journal.
+    with _open_part(source) as (out,_):
+        out.truncate(received)
+        out.flush()
+    _record_receipt(db,user,job_id,file_id,row,source,received,hashes,replace=True)
+
+
 def append(user,job_id,file_id,offset,data):
     if not 0<len(data)<=CHUNK:raise HTTPException(413,'Неверный размер части')
-    with connect() as db:
-        admission.lock(db);actor(db,user)
-        job=access(db,user,job_id,lock=True,own=True)
-        if job['state']!='uploading':raise HTTPException(409,'Загрузка закрыта')
-        row=file_row(db,job_id,file_id,lock=True)
+    from contextlib import ExitStack
+    from ..uploads import _append_chunk
+    with connect() as db,ExitStack() as stack:
+        row,source=_pin_upload(db,stack,user,job_id,file_id)
+        if source is None:raise HTTPException(409,'Файл уже загружен')
+        row,configured=_upload_snapshot(db,user,job_id,file_id)
         if row['state']!='uploading' or row['received']!=offset or offset%CHUNK or len(data)!=min(CHUNK,row['declared_size']-offset):
             raise HTTPException(409,'Смещение не совпадает с подтверждённым')
-        source,_,_=storage.paths(job_id,row)
-        with storage.pin(job_id),parent_fd(storage.ROOT,storage.relative(source),create=True) as (parent,leaf):
-            fd=os.open(leaf,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK,0o600,dir_fd=parent)
-            with os.fdopen(fd,'r+b') as out:
-                import stat
-                st=os.fstat(out.fileno())
-                if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size<offset:raise HTTPException(409,'Некорректная исходная часть')
-                if st.st_size!=offset:out.truncate(offset)
-                storage.physical_check(db,max(0,admission.rounded(offset+len(data))-st.st_blocks*512))
-                from .disk_guard import check_accepted_chunk
-                check_accepted_chunk(out.fileno(),offset+len(data))
-                out.seek(offset);out.write(data);out.flush();os.fsync(out.fileno());os.fsync(parent)
-            db.execute("UPDATE tool_files SET received=%s,chunk_hashes=chunk_hashes||%s WHERE id=%s",(offset+len(data),Jsonb([hashlib.sha256(data).hexdigest()]),file_id))
-            db.execute("UPDATE tool_jobs SET updated_at=now() WHERE id=%s",(job_id,))
-            storage.sync(db,source)
-        return {'offset':offset+len(data)}
+        repair=None
+        with _open_part(source) as (out,_):
+            info=os.fstat(out.fileno())
+            if info.st_size<offset:
+                # The DB may be ahead of the page cache after a host crash.
+                repair=_verified_prefix(out,row)
+            else:
+                if info.st_size>offset:out.truncate(offset)
+                # Keep the configured reserve in addition to the baseline
+                # checked by the existing FO append primitive.
+                fs=os.fstatvfs(out.fileno())
+                block=max(512,fs.f_frsize)
+                info=os.fstat(out.fileno())
+                extra=max(0,((offset+len(data)+block-1)//block)*block-info.st_blocks*512)
+                from .disk_guard import reserve
+                if fs.f_bavail*fs.f_frsize-extra<reserve(fs.f_blocks*fs.f_frsize,configured=configured):
+                    raise HTTPException(507,'Недостаточно физического места: сохранён системный резерв')
+        if repair is not None:
+            _repair(db,user,job_id,file_id,row,source,*repair)
+            raise HTTPException(409,{'expected_offset':repair[0],'message':'Восстановлено подтверждённое смещение'})
+        # The complete input was admitted at manifest creation. Like FO, use
+        # buffered append/flush and rollback partial writes on IO errors.
+        digest=hashlib.sha256(data).hexdigest()
+        confirmed=_append_chunk(source,offset,data,row['declared_size'])
+        _record_receipt(db,user,job_id,file_id,row,source,confirmed,[digest])
+        return {'offset':confirmed}
 
 def enqueue(db,job_id):
     db.execute("INSERT INTO work_queue(kind,tool_job_id,state) VALUES('tool_conversion',%s,'queued') ON CONFLICT(tool_job_id) WHERE tool_job_id IS NOT NULL AND state IN ('queued','running') DO NOTHING",(job_id,))
@@ -197,20 +316,33 @@ def enqueue(db,job_id):
         recovery_attempts=0,progress=(SELECT 100.0*count(*) FILTER(WHERE state='completed')/greatest(count(*),1) FROM tool_files WHERE job_id=%s) WHERE id=%s""",(job_id,job_id))
 
 def finish_upload(user,job_id,file_id):
-    with connect() as db:
-        fifo(db);admission.lock(db);actor(db,user)
-        job=access(db,user,job_id,lock=True,own=True)
-        row=file_row(db,job_id,file_id,lock=True)
-        if job['state'] not in ACTIVE+FINAL:raise HTTPException(409,'Задание недоступно')
+    from contextlib import ExitStack
+    from app.storage.filesystem import directory_fd
+    with connect() as db,ExitStack() as stack:
+        row,source=_pin_upload(db,stack,user,job_id,file_id)
+        if source is None:return {'finalized':True}
+        row,_=_upload_snapshot(db,user,job_id,file_id)
         if row['state']!='uploading':return {'finalized':True}
-        if job['state']!='uploading' or row['received']!=row['declared_size']:raise HTTPException(409,'Файл загружен не полностью')
-        source,_,_=storage.paths(job_id,row)
-        with storage.pin(job_id):
-            if storage.size(source)!=row['declared_size']:raise HTTPException(409,'Размер исходника не совпадает')
-            db.execute("UPDATE tool_files SET state='ready' WHERE id=%s",(file_id,))
-            storage.sync(db,source)
-        db.execute("UPDATE tool_jobs SET updated_at=now() WHERE id=%s",(job_id,))
-        if not db.execute("SELECT 1 FROM tool_files WHERE job_id=%s AND state='uploading' LIMIT 1",(job_id,)).fetchone():enqueue(db,job_id)
+        if row['received']!=row['declared_size']:raise HTTPException(409,'Файл загружен не полностью')
+        # Like FO, read/check and sync the complete file once, outside FIFO
+        # and Storage Guard locks. A power-loss damaged prefix is recoverable.
+        repair=None
+        with _open_part(source) as (out,parent):
+            verified,hashes=_verified_prefix(out,row)
+            if verified!=row['declared_size']:
+                repair=(verified,hashes)
+            else:
+                if os.fstat(out.fileno()).st_size!=verified:out.truncate(verified)
+                out.flush()
+                os.fsync(out.fileno())
+                os.fsync(parent)
+        if repair is not None:
+            _repair(db,user,job_id,file_id,row,source,*repair)
+            raise HTTPException(409,{'expected_offset':repair[0],'message':'Повреждённая часть отброшена; продолжите загрузку'})
+        # Persist the new originals/job directory entries as well as the file.
+        for directory in (source.parent.parent,source.parent.parent.parent):
+            with directory_fd(storage.ROOT,storage.relative(directory)) as fd:os.fsync(fd)
+        _record_receipt(db,user,job_id,file_id,row,source,row['received'],[],ready=True)
         return {'finalized':True}
 
 def retry(user,job_id):
