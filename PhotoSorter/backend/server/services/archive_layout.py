@@ -5,6 +5,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import hashlib
+from datetime import date
 import unicodedata
 
 from . import archives
@@ -69,6 +71,28 @@ class ArchivePlan:
     files:list[tuple[Path,str]]
 
 
+# Dates are folder metadata, never filesystem paths. Prefer the nearest dated
+# ancestor; different dated folder paths represent different source reports.
+_DATE = re.compile(r"(?<!\d)(?:(\d{4})[-._](\d{1,2})[-._](\d{1,2})|(\d{1,2})[-._](\d{1,2})[-._](\d{4}))(?!\d)")
+
+
+def report_identity(relative, fallback, batch_id):
+    parts = (relative or "").split("/")[:-1]
+    batch = str(batch_id)
+    for index in range(len(parts)-1, -1, -1):
+        for match in _DATE.finditer(parts[index]):
+            y,m,d,day,month,year = match.groups()
+            try:
+                parsed = date(int(y or year), int(m or month), int(d or day))
+            except ValueError:
+                continue
+            folder = "/".join(parts[:index+1])
+            code = (batch.replace("-", "")[:8] if index == 0 else
+                    hashlib.sha256((batch+"\0"+folder).encode("utf-8")).hexdigest()[:8])
+            return parsed.isoformat(), code.upper()
+    return fallback.isoformat(), batch.replace("-", "")[:8].upper()
+
+
 def build(db,run_id,batch_id,title,rows,sam=None):
     report=db.execute("""SELECT CASE WHEN b.report_date_mode='manual' THEN b.report_date
         ELSE (COALESCE(j.started_at,j.created_at) AT TIME ZONE 'Europe/Samara')::date
@@ -76,35 +100,61 @@ def build(db,run_id,batch_id,title,rows,sam=None):
         WHERE j.id=%s AND b.id=%s""",(run_id,batch_id)).fetchone()
     if not report or report['archive_date'] is None:
         raise ValueError('Дата фотоотчёта не найдена')
-    folder_date=report['archive_date'].isoformat()
-    filtered=[row for row in rows if sam is None or row["assigned_sam"]==sam]
-    labels=list(dict.fromkeys(row["assigned_sam"] for row in filtered))
+    fallback=report['archive_date']
+    # Use the full run for consistent names in full and per-construction ZIPs.
+    labels=sorted({row["assigned_sam"] for row in rows})
     constructions=db.execute("""SELECT sam,kind,address FROM reference_constructions
         WHERE sam=ANY(%s)""",(labels,)).fetchall()
     names={r["sam"]:construction_title(r["sam"],r["kind"],r["address"]) for r in constructions}
-    directories=dict(zip(labels,_unique([portable_name(names.get(label,label),"Конструкция")
-                                        for label in labels])))
-    paths=list({row["query"] for row in filtered if row.get("query")})
-    uploads=db.execute("""SELECT DISTINCT ON (target_path) target_path,filename FROM uploads
-        WHERE batch_id=%s AND kind='fo' AND finalized AND target_path=ANY(%s)
-        ORDER BY target_path,created_at,id""",(batch_id,paths)).fetchall()
-    originals={row["target_path"]:row["filename"] for row in uploads}
-    root=portable_name(title,"Фотоотчёт")
+    normal=[label for label in labels if label!="_Неопределено"]
+    directories={}
+    safe_names=list(_unique(["ВИДЕО","_Неопределено"]+
+        [portable_name(names.get(label,label),"Конструкция") for label in normal]))
+    directories.update(zip(normal,safe_names[2:]))
+    directories["_Неопределено"]="_Неопределено"
+    uploads=db.execute("""SELECT u.id,u.target_path,u.media_output_path,u.filename,m.relative_path
+        FROM uploads u LEFT JOIN batch_upload_manifest_files m
+        ON m.batch_id=u.batch_id AND m.upload_id=u.id
+        WHERE u.batch_id=%s AND u.kind='fo' AND u.finalized
+        ORDER BY u.created_at,u.id""",(batch_id,)).fetchall()
+    by_id={str(u["id"]):u for u in uploads}
+    by_path={}
+    for upload in uploads:
+        for path in (upload["target_path"],upload["media_output_path"]):
+            if path:
+                by_path.setdefault(str(path),upload)
     outputs=result_media_dir(run_id,db=db)
     groups=defaultdict(list)
-    for row in filtered:
-        source=owned_file(Path(row['copy']),outputs)
-        if not source.is_file():
-            raise FileNotFoundError('Отсутствует готовый файл: '+source.name)
-        query=row.get('query')
-        name=row.get('export_name') or originals.get(query) or Path(query or source.name).name
-        kind='video' if row.get('media_kind')=='video' else 'image'
-        side=row.get('side')
-        side_folder=portable_name('Сторона '+side,'Неназначена сторона') if side else 'Неназначена сторона'
-        groups[(kind,row['assigned_sam'],side_folder)].append((source,portable_name(name,'Фото'+source.suffix,file=True)))
+    video_counts=defaultdict(int)
+    for row in rows:
+        label=row["assigned_sam"]
+        query=row.get("query")
+        upload=by_id.get(str(row.get("upload_id"))) or by_path.get(str(query)) or {}
+        folder_date,code=report_identity(upload.get("relative_path"),fallback,batch_id)
+        side=portable_name(str(row.get("side") or "Без стороны"),"Без стороны")
+        if label=="_Неопределено":
+            side="Без стороны"
+        if row.get("media_kind")=="video":
+            directory="ВИДЕО"
+            key=(label,side,folder_date,code)
+            video_counts[key]+=1
+            suffix=Path(row.get("export_name") or upload.get("filename") or str(query or row["copy"])).suffix
+            # Keep the identifiers and ordinal even for unusually long custom names.
+            construction=_truncate(portable_name(label,"Неопределено"),100,100)
+            side=_truncate(side,24,32)
+            name=f"{construction}_{side}_{folder_date}_{code}_{video_counts[key]:03d}{suffix}"
+        else:
+            directory=archives.archive_member(directories[label],folder_date+" — "+code)
+            original=row.get("export_name") or upload.get("filename") or Path(query or row["copy"]).name
+            name=side+"_"+original
+        groups[directory].append((row,portable_name(name,"Файл",file=True)))
     files=[]
-    for (kind,label,side_folder),media in groups.items():
-        directory=root+'/'+('Видео/' if kind=='video' else '')+archives.archive_member(directories[label],folder_date)+'/'+side_folder
-        for (source,_),name in zip(media,_unique([name for _,name in media],file=True)):
-            files.append((source,directory+'/'+name))
-    return ArchivePlan(root,files)
+    for directory,media in groups.items():
+        for (row,_),name in zip(media,_unique([name for _,name in media],file=True)):
+            if sam is not None and row["assigned_sam"]!=sam:
+                continue
+            source=owned_file(Path(row["copy"]),outputs)
+            if not source.is_file():
+                raise FileNotFoundError("Отсутствует готовый файл: "+source.name)
+            files.append((source,directory+"/"+name))
+    return ArchivePlan(portable_name(title,"Фотоотчёт"),files)
