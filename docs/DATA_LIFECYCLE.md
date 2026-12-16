@@ -32,7 +32,7 @@ Only safe exclusive link on same filesystem and immutable source; copy fallback 
 
 ## Download presentation
 
-Archive assembled solely by authorized GET on demand; existing valid ZIP reused, CRC and Range supported, response lease ends on completion/error/abort. Date is manual or processing date from batch/run metadata; construction and side folders are presentation. Do not use archive member names as filesystem authority. Video appears in its own branch, temporary recognition frames never included.
+Archive assembled solely by authorized GET on demand; existing valid ZIP reused, CRC and Range supported, response lease ends on completion/error/abort. Dates and stable report codes derive from original manifest folder paths, with manual/processing date fallback for undated files. Construction/date-code folders, side filename prefixes and flat ВИДЕО are presentation only. Do not use archive member names as filesystem authority. Temporary recognition frames are never included.
 
 [Operational guide](OPERATIONS.md) · [Backup and restore](BACKUP_RESTORE.md) · [Final acceptance](STORAGE_V2_FINAL_REPORT.md).
 
