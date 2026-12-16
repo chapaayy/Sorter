@@ -146,7 +146,8 @@ def test_mixed_folder_waits_for_fifo_then_sorts_and_exports_whole_video(thumbs,c
     photo=BytesIO()
     Image.new('RGBA',(64,32),(255,0,0,128)).save(photo,format='PNG')
     source={'Альфа.png':photo.getvalue(),'Клип.mov':clips[1].read_bytes(),'Совместимый.JPG':_jpg()}
-    saved=_import(thumbs,batch,list(source.items()),auto=True)
+    saved=_import(thumbs,batch,[(('01.12.2026 Пётр/' if name=='Совместимый.JPG' else '01.12.2026 Иван/')+name,data)
+                               for name,data in source.items()],auto=True)
     state=batches.get(batch)
     assert state['auto_process_state']=='waiting'
     assert state['media_preparation']['total_count']==2
@@ -234,10 +235,19 @@ def test_mixed_folder_waits_for_fifo_then_sorts_and_exports_whole_video(thumbs,c
     settle()
     assert observed(archive) is None
     with zipfile.ZipFile(BytesIO(response.content)) as zipped:
-        assert {Path(name).name for name in zipped.namelist()}=={'Альфа.jpg','Клип.mp4','Совместимый.JPG'}
-        mp4=next(name for name in zipped.namelist() if name.endswith('.mp4'))
-        assert '/Видео/SAM 0001' in mp4
-        assert any('/SAM 0001' in name and '/Видео/' not in name and name.endswith(('.jpg','.JPG')) for name in zipped.namelist())
+        from server.services.archive_layout import report_identity
+        from datetime import date
+        fallback=date(2026,12,16)
+        a=report_identity('Выезд/01.12.2026 Иван/Альфа.png',fallback,batch)[1]
+        b=report_identity('Выезд/01.12.2026 Пётр/Совместимый.JPG',fallback,batch)[1]
+        assert a!=b
+        names=zipped.namelist()
+        mp4=next(name for name in names if name.endswith('.mp4'))
+        assert mp4.startswith('ВИДЕО/SAM 0001_') and mp4.endswith(f'_2026-12-01_{a}_001.mp4')
+        photo_names=[name for name in names if name!=mp4]
+        assert len(photo_names)==2
+        assert any(name.startswith('SAM 0001') and f'/2026-12-01 — {a}/' in name and name.endswith('_Альфа.jpg') for name in photo_names)
+        assert any(name.startswith('SAM 0001') and f'/2026-12-01 — {b}/' in name and name.endswith('_Совместимый.JPG') for name in photo_names)
         normalized=thumbs/'downloaded.mp4'
         normalized.write_bytes(zipped.read(mp4))
         assert formats.probe(normalized).codec=='h264'
