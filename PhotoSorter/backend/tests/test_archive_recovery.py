@@ -88,9 +88,9 @@ def test_download_preserves_names_without_rerunning_megaloc(sandbox):
             assert title+".zip" in unquote(reply.headers["content-disposition"])
             with zipfile.ZipFile(BytesIO(reply.content)) as result:
                 expected={
-                    f"{title}/{sam} — {address}/{archive_day}/Неназначена сторона/IMG_0115.JPG":b"hash1.jpg",
-                    f"{title}/{sam} — {address}/{archive_day}/Неназначена сторона/IMG_0115 (2).JPG":b"hash2.jpg",
-                    f"{title}/_Неопределено/{archive_day}/Неназначена сторона/IMG_0914.JPG":b"hash3.jpg",
+                    f"{sam} — {address}/{archive_day} — {str(batch)[:8].upper()}/Без стороны_IMG_0115.JPG":b"hash1.jpg",
+                    f"{sam} — {address}/{archive_day} — {str(batch)[:8].upper()}/Без стороны_IMG_0115 (2).JPG":b"hash2.jpg",
+                    f"_Неопределено/{archive_day} — {str(batch)[:8].upper()}/Без стороны_IMG_0914.JPG":b"hash3.jpg",
                 }
                 assert {name:result.read(name) for name in result.namelist()}==expected
             group=client.get("/api/download/"+run,params={"sam":sam})
@@ -161,9 +161,9 @@ def test_manual_date_and_video_zip_layout(sandbox):
         plan=archive_pipeline.named_plan(run,batch,"Отчёт по выезду")
         members={name for _,name in plan.files}
         assert members=={
-            "Отчёт по выезду/SAM 0001/2026-11-20/Сторона А/IMG_1.jpg",
-            "Отчёт по выезду/Видео/SAM 0001/2026-11-20/Сторона Б/CLIP_1.mp4",
-            "Отчёт по выезду/Видео/_Неопределено/2026-11-20/Неназначена сторона/UNKNOWN.mp4",
+            f"SAM 0001/2026-11-20 — {str(batch)[:8].upper()}/А_IMG_1.jpg",
+            f"ВИДЕО/SAM 0001_Б_2026-11-20_{str(batch)[:8].upper()}_001.mp4",
+            f"ВИДЕО/_Неопределено_Без стороны_2026-11-20_{str(batch)[:8].upper()}_001.mp4",
         }
         only_sam=archive_pipeline.named_plan(run,batch,"Отчёт по выезду",sam="SAM 0001")
         assert len(only_sam.files)==2
@@ -187,6 +187,72 @@ def test_processing_date_uses_job_start_not_upload_date(sandbox):
             db.execute("UPDATE jobs SET started_at=%s WHERE id=%s",
                 ("2026-11-21T21:30:00+00:00",run))
         plan=archive_pipeline.named_plan(run,batch,"Ночной выезд")
-        assert plan.files[0][1]=="Ночной выезд/SAM 0001/2026-11-22/Неназначена сторона/one.jpg"
+        assert plan.files[0][1]==f"SAM 0001/2026-11-22 — {str(batch)[:8].upper()}/Без стороны_one.jpg"
     finally:
         cleanup.request(batch);cleanup.cleanup_one(batch)
+
+
+def test_report_folder_identity():
+    from datetime import date
+    from server.services.archive_layout import report_identity
+    batch="a7f29b41-0000-4000-8000-000000000001"
+    fallback=date(2026,12,16)
+    a=report_identity("Декабрь/01.12.2026 Иван/IMG.jpg",fallback,batch)
+    b=report_identity("Декабрь/01.12.2026 Пётр/IMG.jpg",fallback,batch)
+    c=report_identity("Декабрь/2026-12-09/IMG.jpg",fallback,batch)
+    assert a[0]==b[0]=="2026-12-01" and a[1]!=b[1]
+    assert c[0]=="2026-12-09"
+    assert a==report_identity("Декабрь/01.12.2026 Иван/extra/CLIP.mp4",fallback,batch)
+    assert a[1]!=report_identity("Декабрь/01.12.2026 Иван/IMG.jpg",fallback,
+        "b7f29b41-0000-4000-8000-000000000001")[1]
+    assert report_identity("2026-12-01/IMG.jpg",fallback,batch)==("2026-12-01","A7F29B41")
+    assert report_identity("Декабрь/31.02.2026/IMG.jpg",fallback,batch)==("2026-12-16","A7F29B41")
+    assert report_identity("2026-12-01.jpg",fallback,batch)==("2026-12-16","A7F29B41")
+
+
+def test_nested_reports_and_normalized_media_use_manifest_identity(tmp_path,monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+    from server.services import archive_layout
+    batch="a7f29b41-0000-4000-8000-000000000001"
+    uploads=[
+        dict(id="1",target_path="/input/one",media_output_path="/normalized/one",
+             filename="IMG.jpg",relative_path="Декабрь/01.12.2026 Иван/IMG.jpg"),
+        dict(id="2",target_path="/input/two",media_output_path="/normalized/two",
+             filename="IMG.jpg",relative_path="Декабрь/01.12.2026 Пётр/IMG.jpg"),
+        dict(id="3",target_path="/input/three",media_output_path="/normalized/three",
+             filename="CLIP.mov",relative_path="Декабрь/01.12.2026 Иван/CLIP.mov"),
+        dict(id="4",target_path="/input/four",media_output_path=None,
+             filename="IMG.jpg",relative_path="Декабрь/2026-12-09/IMG.jpg"),
+    ]
+    class DB:
+        def execute(self,sql,params):
+            if "FROM jobs" in sql:
+                return SimpleNamespace(fetchone=lambda:dict(archive_date=date(2026,12,16)))
+            if "FROM reference_constructions" in sql:
+                return SimpleNamespace(fetchall=lambda:[dict(sam="SAM 0001",kind="standard",address="Адрес")])
+            assert "batch_upload_manifest_files" in sql
+            return SimpleNamespace(fetchall=lambda:uploads)
+    monkeypatch.setattr(archive_layout,"result_media_dir",lambda *a,**kw:tmp_path)
+    rows=[]
+    for i,upload in enumerate(uploads):
+        file=tmp_path/(str(i)+".jpg")
+        file.write_bytes(b"data")
+        rows.append(dict(copy=str(file),query=upload["media_output_path"] or upload["target_path"],
+                         upload_id=str(i+1) if i!=1 else None,assigned_sam="SAM 0001" if i!=3 else "SAM 0002",
+                         side="A",media_kind="video" if i==2 else "image",
+                         export_name="CLIP.mp4" if i==2 else "IMG.jpg"))
+    plan=archive_layout.build(DB(),"run",batch,"Декабрь",rows)
+    names=[name for _,name in plan.files]
+    a=archive_layout.report_identity(uploads[0]["relative_path"],date(2026,12,16),batch)[1]
+    b=archive_layout.report_identity(uploads[1]["relative_path"],date(2026,12,16),batch)[1]
+    d=archive_layout.report_identity(uploads[3]["relative_path"],date(2026,12,16),batch)[1]
+    assert set(names)=={
+        f"SAM 0001 — Адрес/2026-12-01 — {a}/A_IMG.jpg",
+        f"SAM 0001 — Адрес/2026-12-01 — {b}/A_IMG.jpg",
+        f"ВИДЕО/SAM 0001_A_2026-12-01_{a}_001.mp4",
+        f"SAM 0002/2026-12-09 — {d}/A_IMG.jpg",
+    }
+    assert archive_layout.build(DB(),"other",batch,"Декабрь",rows).files==plan.files
+    only=archive_layout.build(DB(),"run",batch,"Декабрь",rows,sam="SAM 0001")
+    assert only.files==[item for item in plan.files if "SAM 0001" in item[1]]
