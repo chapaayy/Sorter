@@ -162,3 +162,10 @@ Versioned SQL migrations: `0001_batch_lifecycle.sql` through `0056_tools_upload_
 | `backend/tests/test_tool_conversion.py` | Isolated conversion tests, not executed for this change |
 
 [Tools contract](docs/TOOLS_CONVERSION.md) · [regression report](docs/TOOLS_REGRESSION_REPORT.md).
+
+
+## Merge-ready FO ZIP
+
+- `backend/server/services/archive_layout.py` — read-only upload manifest lookup, date/code, safe ZIP member names, global video folder and duplicates; no physical path changes.
+- `frontend/src/utils/reportDates.ts` — folder date detection matching backend; `features/fo/UploadPanel.vue` requests fallback date only when needed.
+- `backend/tests/test_archive_recovery.py`, `frontend/tests/reportDates.test.ts` — regression cases for report grouping, old results, normalized media, archive names and date validation.
