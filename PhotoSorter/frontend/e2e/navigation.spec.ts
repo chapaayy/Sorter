@@ -299,7 +299,7 @@ test('processing overview lives in Administration, run details in Queue',async({
   await expect(page.getByRole('heading',{name:'MegaLoc',exact:true})).toBeVisible()
   await expect(page.getByText('Модель установлена')).toBeVisible()
   await expect(page.getByRole('heading',{name:'Производительность',exact:true})).toBeVisible()
-  await expect(page.getByRole('slider',{name:'CPU модели'})).toBeVisible()
+  await expect(page.getByRole('slider',{name:'CPU обработки'})).toBeVisible()
   await expect(page.getByRole('slider',{name:'Резерв CPU системы'})).toBeVisible()
   await page.goto('/queue/runs/'+rid)
   await expect(page.getByRole('heading',{name:'Выезд Самара 05.11'})).toBeVisible()
@@ -317,6 +317,28 @@ test('FO file selection closes without creating an upload',async({page})=>{
   await expect(page.locator('.upload-floating')).toHaveCount(0)
   await page.getByRole('button',{name:'+ Загрузить папку'}).click()
   await expect(dialog).toBeVisible()
+})
+
+test('dated nested report folders require no manual date and preserve source paths',async({page})=>{
+  const root=await mkdtemp(join(tmpdir(),'map-dated-reports-'))
+  const folder=join(root,'Декабрь')
+  try{
+    for(const name of ['01.12.2026 Иван','01.12.2026 Пётр','2026-12-09']){
+      const sub=join(folder,name)
+      await mkdir(sub,{recursive:true})
+      await writeFile(join(sub,'one.jpg'),Buffer.from('photo'))
+    }
+    await page.goto('/fo')
+    await page.getByRole('button',{name:'+ Загрузить папку'}).click()
+    const form=page.getByRole('dialog',{name:'Загрузить фотографии'})
+    await form.locator('input[webkitdirectory]').setInputFiles(folder)
+    await expect(form.getByLabel('Название фотоотчёта')).toHaveValue('Декабрь')
+    await expect(form.getByText('Из названий папок определено дат: 2.')).toBeVisible()
+    await expect(form.getByLabel('Дата фотоотчёта',{exact:true})).toHaveCount(0)
+    await expect(form.getByRole('button',{name:'Загрузить',exact:true})).toBeEnabled()
+    await form.getByRole('button',{name:'Закрыть',exact:true}).click()
+    await expect(form).toBeHidden()
+  }finally{await rm(root,{recursive:true,force:true})}
 })
 
 test('folder imports ignore old name-based recovery and show the name assigned by the server',async({page})=>{

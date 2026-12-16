@@ -159,7 +159,7 @@ export function directoryEntries(files:ArrayLike<File>,includeUnknown=false,mode
   let folder='Фотоотчёт'
   if(mode==='directory'){
     const path=candidates[0]!.webkitRelativePath
-    if(!path.includes('/'))throw new Error('Выберите одну целую папку ФО')
+    if(!path||!path.includes('/'))throw new Error('Выберите одну целую папку ФО')
     const roots=new Set(entries.map(e=>e.relative.split('/')[0]))
     if(roots.size>1||entries.some(e=>!e.relative.includes('/')))throw new Error('Выберите одну целую папку ФО')
     folder=path.split('/')[0]||'Фотоотчёт'

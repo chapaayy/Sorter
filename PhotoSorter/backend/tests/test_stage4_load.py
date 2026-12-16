@@ -31,8 +31,6 @@ def test_1315_synthetic_hardlinks_full_zip_filters_and_cleanup(sandbox,monkeypat
     monkeypatch.setattr(result_pages,"DATA_DIR",sandbox)
     # Legacy safe_manifest reads run index; outputs symlink ownership checked.
     own=_batch(sandbox)
-    from server.services import batches
-    title=batches.get(own)["display_name"]
     source=next(paths.batch_dir(own).iterdir())
     before=hashlib.sha256(source.read_bytes()).hexdigest()
     run=_job(sandbox,own)
@@ -66,17 +64,23 @@ def test_1315_synthetic_hardlinks_full_zip_filters_and_cleanup(sandbox,monkeypat
     with connect() as database:
         archive_day=database.execute("""SELECT (COALESCE(started_at,created_at) AT TIME ZONE 'Europe/Samara')::date AS day
             FROM jobs WHERE id=%s""",(run,)).fetchone()['day'].isoformat()
+    folder=f"{archive_day} — {own.hex[:8].upper()}"
     archive=_read_zip(downloads.download_results(run))
     with zipfile.ZipFile(io.BytesIO(archive)) as z:
         assert len(z.namelist())==1315
         assert len(set(z.namelist()))==1315
-        assert z.read(f"{title}/SAM-0001/{archive_day}/Неназначена сторона/test.jpg")==source.read_bytes()
-        assert len([n for n in z.namelist() if n.startswith(f"{title}/_Неопределено/")])==sam_counts["_Неопределено"]
+        expected={label: {
+            f"{label}/{folder}/Без стороны_test{'' if i==1 else f' ({i})'}.jpg"
+            for i in range(1,count+1)
+        } for label,count in sam_counts.items()}
+        assert set(z.namelist())==set().union(*expected.values())
+        assert z.read(f"SAM-0001/{folder}/Без стороны_test.jpg")==source.read_bytes()
         assert z.testzip() is None
     partial=_read_zip(downloads.download_results(run,sam="SAM-0001"))
     with zipfile.ZipFile(io.BytesIO(partial)) as z:
         assert len(z.namelist())==sam_counts["SAM-0001"]
-        assert all(n.startswith(f"{title}/SAM-0001/") for n in z.namelist())
+        assert set(z.namelist())==expected["SAM-0001"]
+        assert z.testzip() is None
     assert hashlib.sha256(source.read_bytes()).hexdigest()==before
     assert (source.stat().st_ino,source.stat().st_dev)==(
         (output/"SAM-0001"/"fo_0000.jpg").stat().st_ino,(output/"SAM-0001"/"fo_0000.jpg").stat().st_dev)

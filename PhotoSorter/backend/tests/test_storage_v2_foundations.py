@@ -21,7 +21,16 @@ def test_typed_keys():
         app_key(Category.REFERENCE_OBJECT, prefix="bb", sha256="a"*64)
     with pytest.raises(ValueError):
         AppKey(Category.FO_ORIGINAL, relative_key("shared/references/secret"))
-    assert len(CATEGORIES) == 52
+    # Storage V2 Tools added four temporary categories to the 52 existing ones.
+    assert len(CATEGORIES) == 56
+    for category,template in (
+        (Category.TOOL_ORIGINAL,"app/temporary/tools/{session_uuid}/originals/{upload_uuid}.{ext}"),
+        (Category.TOOL_OUTPUT,"app/temporary/tools/{session_uuid}/outputs/{upload_uuid}.{ext}"),
+        (Category.TOOL_FRAGMENT,"app/temporary/tools/{session_uuid}/staging/{upload_uuid}.{ext}"),
+        (Category.TOOL_ARCHIVE,"app/temporary/tools/{session_uuid}/archives/"),
+    ):
+        assert CATEGORIES[category]["scope"]=="temporary"
+        assert CATEGORIES[category]["path"]==template
     assert CATEGORIES[Category.UPDATER_RPC_SOCKET]['node_type'] == 'socket'
 
 @pytest.mark.parametrize("key", ["../x", "/etc/passwd", "a/../b", "a//b", "a/./b", "a\\b", "a/"])
