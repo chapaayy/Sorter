@@ -195,7 +195,11 @@ def zip_download(s,path,destination,expected=None,date=False):
         names=z.namelist()
         assert names and z.testzip() is None
         if expected is not None:assert len(names)==expected,(len(names),expected)
-        if date:assert all("/2026-01-02/" in n for n in names)
+        if date:
+            assert all(re.fullmatch(r"ВИДЕО/[^/]+_2026-01-02_[0-9A-F]{8}_\d+\.[^/]+",n)
+                       if n.startswith("ВИДЕО/") else
+                       re.fullmatch(r"[^/]+/2026-01-02 — [0-9A-F]{8}/[^/]+",n)
+                       for n in names)
     response=req(s,"GET",path,headers={"Range":"bytes=0-63"},stream=True)
     try:assert response.status_code==206 and next(response.iter_content(64))==destination.open("rb").read(64)
     finally:response.close()
