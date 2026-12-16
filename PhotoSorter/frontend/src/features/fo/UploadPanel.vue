@@ -8,6 +8,7 @@ import {runApi} from '../../api/runs'
 import {regionApi,type Region} from '../../api/regions'
 import RegionChips from '../../components/regions/RegionChips.vue'
 import {directoryEntries} from '../../utils/upload'
+import {folderReportDate} from '../../utils/reportDates'
 import type {UploadEntry} from '../../utils/upload'
 import {useUploadCenterStore} from '../../stores/uploadCenter'
 import {bytes,errorText} from '../../utils/format'
@@ -21,7 +22,10 @@ const selectionMode=ref<'directory'|'files'>('directory')
 const autoProcess=ref(false),autoThreshold=ref(.50)
 const regionRows=ref<Region[]>([]),selectedRegions=ref<string[]>([]),regionsLoading=ref(true)
 const reportDate=ref(''),useProcessingDate=ref(false)
-const validReportDate=computed(()=>useProcessingDate.value||/^\d{4}-\d{2}-\d{2}$/.test(reportDate.value))
+const folderDates=computed(()=>entries.value.map(e=>folderReportDate(e.relative)))
+const allDated=computed(()=>entries.value.length>0&&folderDates.value.every(Boolean))
+const dateCount=computed(()=>new Set(folderDates.value.filter(Boolean)).size)
+const validReportDate=computed(()=>allDated.value||useProcessingDate.value||/^\d{4}-\d{2}-\d{2}$/.test(reportDate.value))
 const chosenAuto=ref(false)
 const imageFormat=ref<MediaProfile['image_format']>('jpg'),videoFormat=ref<MediaProfile['video_format']>('mp4')
 const total=computed(()=>entries.value.reduce((sum,e)=>sum+e.file.size,0))
@@ -46,6 +50,8 @@ function choose(e:Event,mode:'directory'|'files'='directory'){
   unknown.value=0
   includeUnknown.value=false
   name.value=''
+  reportDate.value=''
+  useProcessingDate.value=false
   applySelection()
 }
 function applySelection(){
@@ -67,8 +73,8 @@ function submit(){
     autoProcess:autoProcess.value,threshold:autoThreshold.value,
     regions:autoProcess.value?[...selectedRegions.value]:[],resumeBatchId:props.target?.id,
     profile:{image_format:imageFormat.value,video_format:videoFormat.value},
-    reportDateMode:useProcessingDate.value?'processing':'manual',
-    reportDate:useProcessingDate.value?null:reportDate.value})
+    reportDateMode:allDated.value?'manual':useProcessingDate.value?'processing':'manual',
+    reportDate:allDated.value?folderDates.value[0]!:useProcessingDate.value?null:reportDate.value})
 }
 </script>
 <template>
@@ -78,7 +84,7 @@ function submit(){
     <input type="file" multiple webkitdirectory directory @change="choose"/>
     <span style="font-size:27px;color:var(--muted)">▤</span><br/>
     <strong>Выбрать папку с фото и видео</strong>
-    <p class="meta" style="margin:6px 0 0">Фото и видео в одной папке · до 2 ГиБ на файл</p>
+    <p class="meta" style="margin:6px 0 0">Фото и видео, включая вложенные ФО за разные даты · до 2 ГиБ на файл</p>
   </label>
   <label class="upload-drop">
     <input type="file" multiple accept="image/*" aria-label="Выбрать только фотографии" @change="choose($event,'files')"/>
@@ -101,10 +107,12 @@ function submit(){
     <input v-model="name" maxlength="120" required aria-describedby="fo-upload-name-hint"/>
   </label>
   <p v-if="entries.length&&!target" id="fo-upload-name-hint" class="meta">Если такое название уже есть, добавим номер. Файлы будут загружены в отдельный фотоотчёт.</p>
-  <label v-if="entries.length&&!target" class="field">Дата фотоотчёта
+  <p v-if="entries.length&&!target&&dateCount" class="meta">Из названий папок определено дат: {{dateCount}}. Каждый файл попадёт в свой исходный отчёт.</p>
+  <label v-if="entries.length&&!target&&!allDated" class="field">Дата фотоотчёта
     <input v-model="reportDate" type="date" :disabled="useProcessingDate" :required="!useProcessingDate" aria-label="Дата фотоотчёта"/>
   </label>
-  <label v-if="entries.length&&!target" class="row wrap">
+  <p v-if="entries.length&&!target&&!allDated&&dateCount" class="meta">Указанная ниже дата применяется только к файлам без даты в пути.</p>
+  <label v-if="entries.length&&!target&&!allDated" class="row wrap">
     <input v-model="useProcessingDate" type="checkbox"/>
     <span>Использовать дату обработки</span>
   </label>
